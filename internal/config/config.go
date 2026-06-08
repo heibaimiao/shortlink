@@ -71,8 +71,8 @@ func defaults() Config {
 			DB:   0,
 		},
 		Security: SecurityConfig{
-			APIKey:        "abc123",
-			APISecret:     "client-secret-key",
+			APIKey:        "",
+			APISecret:     "",
 			TimestampSkew: 60 * time.Second,
 			NonceTTL:      5 * time.Minute,
 		},

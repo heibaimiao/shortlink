@@ -64,8 +64,8 @@ redis:
   db: 0
 
 security:
-  api_key: "abc123"
-  api_secret: "client-secret-key"
+  api_key: "75a1a9b4a548f9a454fefdd687121c84"
+  api_secret: "FhwEQneAslj7kP+RdgvYWg4z5DLpWE00p1IKQxYWJENm8jK8DjjcUxKyfcCCVlO0"
   timestamp_skew_seconds: 60
   nonce_ttl_seconds: 300
 
@@ -95,8 +95,8 @@ REDIS_ADDR=127.0.0.1:6379
 REDIS_PASSWORD=
 REDIS_DB=0
 
-SHORTLINK_API_KEY=abc123
-SHORTLINK_API_SECRET=client-secret-key
+SHORTLINK_API_KEY=<your-api-key>
+SHORTLINK_API_SECRET=<your-api-secret>
 SHORTLINK_TIMESTAMP_SKEW_SECONDS=60
 SHORTLINK_NONCE_TTL_SECONDS=300
 ```
@@ -158,8 +158,8 @@ cd shortlink-gateway-linux-amd64-<version>
 export REDIS_ADDR=127.0.0.1:6379
 export REDIS_PASSWORD=
 export REDIS_DB=0
-export SHORTLINK_API_KEY=abc123
-export SHORTLINK_API_SECRET=client-secret-key
+export SHORTLINK_API_KEY=<your-api-key>
+export SHORTLINK_API_SECRET=<your-api-secret>
 ```
 
 启动：
@@ -230,7 +230,7 @@ X-Signature
 ## 注意事项
 
 - Redis 必须先启动并可连接，否则服务启动会失败。
-- 生产环境请修改默认 `SHORTLINK_API_KEY` 和 `SHORTLINK_API_SECRET`。
+- 生产环境请使用你自己的 `SHORTLINK_API_KEY` 和 `SHORTLINK_API_SECRET`。
 - 短链数据存储 Key 格式是 `sl:{host}:{code}`。
 - Nonce 防重放数据存储在 Redis 中。
 - 机器人黑名单会从配置文件加载，并同步到 Redis 指定 Key。

@@ -65,10 +65,11 @@ Before starting, edit configs/config.yaml or override with environment variables
   REDIS_ADDR="127.0.0.1:6379"
   REDIS_PASSWORD=""
   REDIS_DB="0"
-  SHORTLINK_API_KEY="abc123"
-  SHORTLINK_API_SECRET="client-secret-key"
+  SHORTLINK_API_KEY="<your-api-key>"
+  SHORTLINK_API_SECRET="<your-api-secret>"
 
 Redis must be reachable before the service starts.
+Use your own API key and API secret in production.
 
 This package does not include web/admin static files. To enable the admin page,
 deploy those files separately and set SHORTLINK_ADMIN_DIR to that directory.

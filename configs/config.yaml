@@ -8,8 +8,8 @@ redis:
   db: 0
 
 security:
-  api_key: "abc123"
-  api_secret: "client-secret-key"
+  api_key: "75a1a9b4a548f9a454fefdd687121c84"
+  api_secret: "FhwEQneAslj7kP+RdgvYWg4z5DLpWE00p1IKQxYWJENm8jK8DjjcUxKyfcCCVlO0"
   timestamp_skew_seconds: 60
   nonce_ttl_seconds: 300
 
