@@ -5,6 +5,7 @@ ShortLink Gateway 是一个基于 Go 的短链接网关服务，支持多域名�
 ## 功能
 
 - 多域名短链接 302 跳转
+- Redis 域名白名单，防止未授权 Host 生成或访问短链
 - Redis 存储短链映射
 - HMAC-SHA256 管理 API 签名校验
 - Nonce 防重放校验
@@ -210,6 +211,9 @@ GET /{code}
 管理 API：
 
 ```text
+POST /api/domains/list
+POST /api/domains/add
+POST /api/domains/delete
 POST /api/create
 POST /api/query
 POST /api/delete
@@ -231,6 +235,8 @@ X-Signature
 
 - Redis 必须先启动并可连接，否则服务启动会失败。
 - 生产环境请使用你自己的 `SHORTLINK_API_KEY` 和 `SHORTLINK_API_SECRET`。
+- 域名白名单 Key 格式是 `domain:{host}`，值为 `1`。
 - 短链数据存储 Key 格式是 `sl:{host}:{code}`。
+- 创建、查询、删除和跳转短链前都会校验域名白名单；请先通过管理页或 `/api/domains/add` 添加域名。
 - Nonce 防重放数据存储在 Redis 中。
 - 机器人黑名单会从配置文件加载，并同步到 Redis 指定 Key。

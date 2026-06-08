@@ -49,6 +49,9 @@ func (s *Service) Router() http.Handler {
 	mux.HandleFunc("/api/list", s.withAuth(s.listShortlinks))
 	mux.HandleFunc("/api/query", s.withAuth(s.query))
 	mux.HandleFunc("/api/delete", s.withAuth(s.delete))
+	mux.HandleFunc("/api/domains/list", s.withAuth(s.listDomains))
+	mux.HandleFunc("/api/domains/add", s.withAuth(s.addDomain))
+	mux.HandleFunc("/api/domains/delete", s.withAuth(s.deleteDomain))
 	mux.HandleFunc("/api/robots/list", s.withAuth(s.listRobots))
 	mux.HandleFunc("/api/robots/add", s.withAuth(s.addRobot))
 	mux.HandleFunc("/api/robots/delete", s.withAuth(s.deleteRobot))
@@ -149,6 +152,11 @@ type listShortlinksRequest struct {
 	Domain string `json:"domain"`
 }
 
+type domainRequest struct {
+	Domain      string `json:"domain"`
+	DeleteLinks bool   `json:"delete_links"`
+}
+
 type shortlinkInfo struct {
 	Domain   string `json:"domain"`
 	Code     string `json:"code"`
@@ -176,6 +184,10 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, body []byte) {
 	req.URL = strings.TrimSpace(req.URL)
 	if req.Domain == "" || req.URL == "" {
 		http.Error(w, "missing required fields", http.StatusBadRequest)
+		return
+	}
+	if err := s.requireDomain(r.Context(), req.Domain); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	if _, err := url.ParseRequestURI(req.URL); err != nil {
@@ -324,6 +336,96 @@ func (s *Service) delete(w http.ResponseWriter, r *http.Request, body []byte) {
 	_ = json.NewEncoder(w).Encode(map[string]bool{"deleted": deleted})
 }
 
+func (s *Service) listDomains(w http.ResponseWriter, r *http.Request, _ []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	keys, err := s.redis.Scan(r.Context(), "domain:*", 1000)
+	if err != nil {
+		http.Error(w, "redis scan: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	domains := make([]string, 0, len(keys))
+	for _, key := range keys {
+		domain, ok := parseDomainKey(key)
+		if ok {
+			domains = append(domains, domain)
+		}
+	}
+	sort.Strings(domains)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string][]string{"domains": domains})
+}
+
+func (s *Service) addDomain(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req domainRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Domain = normalizeHost(req.Domain)
+	if req.Domain == "" || strings.ContainsAny(req.Domain, "/ *") {
+		http.Error(w, "invalid domain", http.StatusBadRequest)
+		return
+	}
+	if err := s.redis.Set(r.Context(), domainKey(req.Domain), "1"); err != nil {
+		http.Error(w, "redis set: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"domain": req.Domain,
+		"added":  true,
+	})
+}
+
+func (s *Service) deleteDomain(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req domainRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Domain = normalizeHost(req.Domain)
+	if req.Domain == "" {
+		http.Error(w, "missing domain", http.StatusBadRequest)
+		return
+	}
+	deleted, err := s.redis.Del(r.Context(), domainKey(req.Domain))
+	if err != nil {
+		http.Error(w, "redis del: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	deletedLinks := 0
+	if req.DeleteLinks {
+		keys, err := s.redis.Scan(r.Context(), "sl:"+req.Domain+":*", 1000)
+		if err != nil {
+			http.Error(w, "redis scan: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		for _, key := range keys {
+			ok, err := s.redis.Del(r.Context(), key)
+			if err != nil {
+				http.Error(w, "redis del: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			if ok {
+				deletedLinks++
+			}
+		}
+	}
+	writeDomainResponse(w, req.Domain, deleted, deletedLinks)
+}
+
 func (s *Service) listRobots(w http.ResponseWriter, r *http.Request, _ []byte) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -407,6 +509,10 @@ func (s *Service) redirectOrAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := normalizeHost(r.Host)
+	if err := s.requireDomain(r.Context(), host); err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	key := shortlinkKey(host, code)
 	ctx := r.Context()
 	target, ok, err := s.redis.Get(ctx, key)
@@ -425,6 +531,10 @@ func shortlinkKey(domain, code string) string {
 	return "sl:" + normalizeHost(domain) + ":" + code
 }
 
+func domainKey(domain string) string {
+	return "domain:" + normalizeHost(domain)
+}
+
 func parseShortlinkKey(key string) (string, string, bool) {
 	parts := strings.SplitN(key, ":", 3)
 	if len(parts) != 3 || parts[0] != "sl" || parts[1] == "" || parts[2] == "" {
@@ -433,16 +543,55 @@ func parseShortlinkKey(key string) (string, string, bool) {
 	return parts[1], parts[2], true
 }
 
+func parseDomainKey(key string) (string, bool) {
+	domain, ok := strings.CutPrefix(key, "domain:")
+	if !ok || domain == "" {
+		return "", false
+	}
+	return domain, true
+}
+
 func normalizeHost(host string) string {
 	host = strings.TrimSpace(host)
 	host = strings.ToLower(host)
 	if host == "" {
 		return ""
 	}
+	if strings.Contains(host, "://") {
+		if parsed, err := url.Parse(host); err == nil {
+			host = parsed.Host
+		}
+	}
+	if before, _, ok := strings.Cut(host, "/"); ok {
+		host = before
+	}
 	if i := strings.IndexByte(host, ':'); i >= 0 {
 		host = host[:i]
 	}
 	return host
+}
+
+func (s *Service) requireDomain(ctx context.Context, domain string) error {
+	if domain == "" {
+		return fmt.Errorf("missing domain")
+	}
+	_, ok, err := s.redis.Get(ctx, domainKey(domain))
+	if err != nil {
+		return fmt.Errorf("redis get domain: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("domain is not allowed")
+	}
+	return nil
+}
+
+func writeDomainResponse(w http.ResponseWriter, domain string, deleted bool, deletedLinks int) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"domain":        domain,
+		"deleted":       deleted,
+		"deleted_links": deletedLinks,
+	})
 }
 
 func (s *Service) shortlinkExists(ctx context.Context, domain, code string) (bool, error) {

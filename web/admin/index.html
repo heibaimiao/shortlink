@@ -198,6 +198,23 @@
       box-shadow: 0 0 0 3px rgba(15, 118, 110, .14);
     }
 
+    .checkline {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+      color: var(--muted);
+      font-weight: 650;
+      user-select: none;
+    }
+
+    .checkline input {
+      width: 16px;
+      height: 16px;
+      padding: 0;
+      accent-color: var(--accent);
+    }
+
     .actions {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -406,6 +423,30 @@
       <div class="stack">
         <section class="panel">
           <div class="panel-head">
+            <h2 class="panel-title">Domains</h2>
+            <span id="domainListMeta" class="panel-meta">Whitelist</span>
+          </div>
+          <form id="domainForm" class="panel-body">
+            <div class="field">
+              <label for="domainAdmin">Domain</label>
+              <input id="domainAdmin" placeholder="go.xxx.com" autocomplete="off" list="domainOptions" />
+              <datalist id="domainOptions"></datalist>
+            </div>
+            <label class="checkline" for="deleteDomainLinks">
+              <input id="deleteDomainLinks" type="checkbox" />
+              Delete links under this domain
+            </label>
+            <div class="actions">
+              <button id="domainListBtn" class="btn secondary" type="button">Query</button>
+              <button id="domainAddBtn" class="btn" type="button">Add</button>
+              <button id="domainDeleteBtn" class="btn danger" type="button">Delete</button>
+            </div>
+            <div id="domainList" class="list" aria-live="polite"></div>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
             <h2 class="panel-title">Short Link</h2>
             <span class="panel-meta">Create, query, delete</span>
           </div>
@@ -413,7 +454,7 @@
             <div class="grid">
               <div class="field">
                 <label for="domain">Domain</label>
-                <input id="domain" value="go.xxx.com" autocomplete="off" />
+                <input id="domain" placeholder="Leave empty to query all" autocomplete="off" list="domainOptions" />
               </div>
               <div class="field">
                 <label for="code">Code</label>
@@ -435,7 +476,7 @@
         <section class="panel">
           <div class="panel-head">
             <h2 class="panel-title">Created Links</h2>
-            <span id="shortlinkListMeta" class="panel-meta">Current domain</span>
+            <span id="shortlinkListMeta" class="panel-meta">All domains</span>
           </div>
           <div class="panel-body">
             <div id="shortlinkList" class="list" aria-live="polite"></div>
@@ -567,6 +608,53 @@
       setHealth(kind, kind === "ok" ? "Last request succeeded" : "Last request failed");
     }
 
+    function renderDomains(domains) {
+      const list = $("domainList");
+      const options = $("domainOptions");
+      list.textContent = "";
+      options.textContent = "";
+      const items = domains || [];
+      $("domainListMeta").textContent = `${items.length} domain${items.length === 1 ? "" : "s"}`;
+      for (const domain of items) {
+        const option = document.createElement("option");
+        option.value = domain;
+        options.append(option);
+      }
+      if (items.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "No allowed domains";
+        list.append(empty);
+        return;
+      }
+      for (const domain of items) {
+        const row = document.createElement("div");
+        row.className = "item";
+        const code = document.createElement("code");
+        code.textContent = domain;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn danger icon";
+        btn.textContent = "x";
+        btn.title = "Delete domain";
+        btn.setAttribute("aria-label", "Delete domain " + domain);
+        btn.addEventListener("click", () => {
+          $("domainAdmin").value = domain;
+          runDomain("delete");
+        });
+        row.addEventListener("click", (event) => {
+          if (event.target === btn) {
+            return;
+          }
+          $("domain").value = domain;
+          $("domainAdmin").value = domain;
+          runShortlinkList();
+        });
+        row.append(code, btn);
+        list.append(row);
+      }
+    }
+
     function renderRobots(patterns) {
       const list = $("robotList");
       list.textContent = "";
@@ -602,11 +690,13 @@
       const list = $("shortlinkList");
       list.textContent = "";
       const items = links || [];
-      $("shortlinkListMeta").textContent = `${items.length} link${items.length === 1 ? "" : "s"}`;
+      const domain = $("domain").value.trim();
+      const scope = domain ? domain : "all domains";
+      $("shortlinkListMeta").textContent = `${items.length} link${items.length === 1 ? "" : "s"} | ${scope}`;
       if (items.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "No created links for this domain";
+        empty.textContent = domain ? "No created links for this domain" : "No created links";
         list.append(empty);
         return;
       }
@@ -630,9 +720,7 @@
         queryBtn.title = "Query link";
         queryBtn.setAttribute("aria-label", "Query link " + link.code);
         queryBtn.addEventListener("click", () => {
-          $("domain").value = link.domain;
-          $("code").value = link.code;
-          runShortlink("query");
+          runShortlink("query", { domain: link.domain, code: link.code }, { preserveForm: true });
         });
 
         const deleteBtn = document.createElement("button");
@@ -642,9 +730,7 @@
         deleteBtn.title = "Delete link";
         deleteBtn.setAttribute("aria-label", "Delete link " + link.code);
         deleteBtn.addEventListener("click", () => {
-          $("domain").value = link.domain;
-          $("code").value = link.code;
-          runShortlink("delete");
+          runShortlink("delete", { domain: link.domain, code: link.code }, { preserveForm: true });
         });
 
         row.append(main, queryBtn, deleteBtn);
@@ -726,7 +812,7 @@
     }
 
     function validateShortlink(action, payload) {
-      if (!payload.domain) {
+      if ((action === "create" || action === "delete" || payload.code) && !payload.domain) {
         return "Domain is required.";
       }
       if (action === "create" && !payload.url) {
@@ -758,12 +844,12 @@
       }
     }
 
-    async function runShortlink(action) {
+    async function runShortlink(action, directPayload, options = {}) {
       const buttons = [$("createBtn"), $("queryBtn"), $("deleteBtn")];
       buttons.forEach((btn) => btn.disabled = true);
       setHealth("busy", "Sending request");
       try {
-        const payload = shortlinkPayload(action);
+        const payload = directPayload || shortlinkPayload(action);
         if (action === "query" && !payload.code) {
           await runShortlinkList();
           return;
@@ -779,12 +865,54 @@
           $("code").value = "";
           await runShortlinkList();
         } else if (action !== "create" && result.res.ok) {
-          $("domain").value = payload.domain;
-          $("code").value = payload.code;
+          if (!options.preserveForm) {
+            $("domain").value = payload.domain;
+            $("code").value = payload.code;
+          }
           if (action === "delete") {
-            $("code").value = "";
+            if (!options.preserveForm) {
+              $("code").value = "";
+            }
             await runShortlinkList();
           }
+        }
+      } catch (err) {
+        $("responseView").textContent = String(err);
+        $("responseMeta").textContent = "Error";
+        setStatus("err", String(err));
+        setHealth("err", "Request error");
+      } finally {
+        buttons.forEach((btn) => btn.disabled = false);
+      }
+    }
+
+    async function runDomain(action) {
+      const buttons = [$("domainListBtn"), $("domainAddBtn"), $("domainDeleteBtn")];
+      buttons.forEach((btn) => btn.disabled = true);
+      setHealth("busy", "Sending request");
+      try {
+        const paths = { list: "/api/domains/list", add: "/api/domains/add", delete: "/api/domains/delete" };
+        const payload = action === "list" ? {} : {
+          domain: $("domainAdmin").value.trim(),
+          delete_links: $("deleteDomainLinks").checked
+        };
+        if (action !== "list" && !payload.domain) {
+          setResponse("err", "Domain is required.");
+          return;
+        }
+        const result = await signedFetch(paths[action], payload);
+        if (result.res.ok && action === "list" && result.json && result.json.domains) {
+          renderDomains(result.json.domains);
+        } else if (result.res.ok) {
+          if (action === "add") {
+            $("domain").value = payload.domain;
+          }
+          await runDomain("list");
+          if (action !== "list") {
+            await runShortlinkList();
+          }
+        } else if (result.json && result.json.domains) {
+          renderDomains(result.json.domains);
         }
       } catch (err) {
         $("responseView").textContent = String(err);
@@ -826,12 +954,17 @@
     $("createBtn").addEventListener("click", () => runShortlink("create"));
     $("queryBtn").addEventListener("click", () => runShortlink("query"));
     $("deleteBtn").addEventListener("click", () => runShortlink("delete"));
+    $("domainListBtn").addEventListener("click", () => runDomain("list"));
+    $("domainAddBtn").addEventListener("click", () => runDomain("add"));
+    $("domainDeleteBtn").addEventListener("click", () => runDomain("delete"));
     $("robotListBtn").addEventListener("click", () => runRobot("list"));
     $("robotAddBtn").addEventListener("click", () => runRobot("add"));
     $("robotDeleteBtn").addEventListener("click", () => runRobot("delete"));
     $("apiBase").value = defaultAPIBase();
+    renderDomains([]);
     renderRobots([]);
     renderShortlinks([]);
+    runDomain("list");
     runShortlinkList();
   </script>
 </body>
