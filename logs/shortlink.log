@@ -1,0 +1,16 @@
+2026/06/08 16:38:37.937879 logger.go:33: logging to logs/shortlink.log
+2026/06/08 16:38:37.942488 main.go:45: connected redis 127.0.0.1:6379 db 0
+2026/06/08 16:38:37.945895 main.go:59: loaded 327 robot blacklist patterns
+2026/06/08 16:38:37.946058 main.go:76: shortlink gateway listening on :8080
+2026/06/08 16:38:43.086620 service.go:92: [::1]:50648 OPTIONS /api/robots/list 204 0 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:43.090700 service.go:92: [::1]:50648 POST /api/robots/list 200 4882 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:44.990654 service.go:92: [::1]:50648 OPTIONS /api/create 204 0 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:44.996743 service.go:92: [::1]:50648 POST /api/create 200 58 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:45.013288 service.go:92: [::1]:50648 OPTIONS /api/list 204 0 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:45.032249 service.go:92: [::1]:50648 POST /api/list 200 1294 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:52.704907 service.go:92: [::1]:50648 OPTIONS /api/query 204 0 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:52.709928 service.go:92: [::1]:50648 POST /api/query 200 108 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:54.153656 service.go:92: [::1]:50648 OPTIONS /api/query 204 0 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:54.158554 service.go:92: [::1]:50648 POST /api/query 200 108 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:57.986598 service.go:92: [::1]:50648 OPTIONS /api/query 204 0 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+2026/06/08 16:38:57.991906 service.go:92: [::1]:50648 POST /api/query 200 106 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"

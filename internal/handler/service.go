@@ -1,0 +1,483 @@
+package handler
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"shortlink/internal/redisclient"
+	"shortlink/internal/robotblock"
+	"shortlink/internal/security"
+)
+
+type ServiceConfig struct {
+	Redis    *redisclient.Client
+	AdminDir string
+	Verifier *security.Verifier
+	Robots   *robotblock.Blocklist
+}
+
+type Service struct {
+	redis    *redisclient.Client
+	adminDir string
+	verifier *security.Verifier
+	robots   *robotblock.Blocklist
+}
+
+func NewService(cfg ServiceConfig) *Service {
+	return &Service{
+		redis:    cfg.Redis,
+		adminDir: cfg.AdminDir,
+		verifier: cfg.Verifier,
+		robots:   cfg.Robots,
+	}
+}
+
+func (s *Service) Router() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", s.healthz)
+	mux.HandleFunc("/api/create", s.withAuth(s.create))
+	mux.HandleFunc("/api/list", s.withAuth(s.listShortlinks))
+	mux.HandleFunc("/api/query", s.withAuth(s.query))
+	mux.HandleFunc("/api/delete", s.withAuth(s.delete))
+	mux.HandleFunc("/api/robots/list", s.withAuth(s.listRobots))
+	mux.HandleFunc("/api/robots/add", s.withAuth(s.addRobot))
+	mux.HandleFunc("/api/robots/delete", s.withAuth(s.deleteRobot))
+	mux.HandleFunc("/admin/", s.serveAdmin)
+	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/", s.redirectOrAdmin)
+	return s.withAccessLog(s.withCORS(mux))
+}
+
+func (s *Service) healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+func (s *Service) withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			origin := r.Header.Get("Origin")
+			if origin == "" {
+				origin = "*"
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Timestamp, X-Nonce, X-Signature")
+			w.Header().Set("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Service) withAccessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ww := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(ww, r)
+		log.Printf("%s %s %s %d %d %q", r.RemoteAddr, r.Method, r.URL.RequestURI(), ww.status, ww.bytes, r.UserAgent())
+	})
+}
+
+type statusResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	bytes       int
+	wroteHeader bool
+}
+
+func (w *statusResponseWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += n
+	return n, err
+}
+
+func (s *Service) withAuth(next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil {
+			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.verifier.Verify(r.Context(), r, body); err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		next(w, r, body)
+	}
+}
+
+type createRequest struct {
+	Domain string `json:"domain"`
+	Code   string `json:"code"`
+	URL    string `json:"url"`
+}
+
+type shortlinkRequest struct {
+	Domain string `json:"domain"`
+	Code   string `json:"code"`
+}
+
+type listShortlinksRequest struct {
+	Domain string `json:"domain"`
+}
+
+type shortlinkInfo struct {
+	Domain   string `json:"domain"`
+	Code     string `json:"code"`
+	URL      string `json:"url"`
+	ShortURL string `json:"short_url"`
+}
+
+type robotRequest struct {
+	Pattern string `json:"pattern"`
+}
+
+func (s *Service) create(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req createRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Domain = normalizeHost(req.Domain)
+	req.Code = strings.TrimSpace(req.Code)
+	req.URL = strings.TrimSpace(req.URL)
+	if req.Domain == "" || req.URL == "" {
+		http.Error(w, "missing required fields", http.StatusBadRequest)
+		return
+	}
+	if _, err := url.ParseRequestURI(req.URL); err != nil {
+		http.Error(w, "invalid url", http.StatusBadRequest)
+		return
+	}
+	if req.Code == "" {
+		code, err := s.generateUniqueCode(r.Context(), req.Domain, 6)
+		if err != nil {
+			http.Error(w, "generate code: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		req.Code = code
+	} else {
+		exists, err := s.shortlinkExists(r.Context(), req.Domain, req.Code)
+		if err != nil {
+			http.Error(w, "redis check: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if exists {
+			http.Error(w, "code already exists", http.StatusConflict)
+			return
+		}
+	}
+	key := shortlinkKey(req.Domain, req.Code)
+	if err := s.redis.Set(r.Context(), key, req.URL); err != nil {
+		http.Error(w, "redis set: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	resp := map[string]string{
+		"code":      req.Code,
+		"short_url": fmt.Sprintf("https://%s/%s", req.Domain, req.Code),
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Service) listShortlinks(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req listShortlinksRequest
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+	}
+	req.Domain = normalizeHost(req.Domain)
+	pattern := "sl:*"
+	if req.Domain != "" {
+		pattern = "sl:" + req.Domain + ":*"
+	}
+	keys, err := s.redis.Scan(r.Context(), pattern, 1000)
+	if err != nil {
+		http.Error(w, "redis scan: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	sort.Strings(keys)
+
+	links := make([]shortlinkInfo, 0, len(keys))
+	for _, key := range keys {
+		domain, code, ok := parseShortlinkKey(key)
+		if !ok {
+			continue
+		}
+		target, exists, err := s.redis.Get(r.Context(), key)
+		if err != nil {
+			http.Error(w, "redis get: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if !exists {
+			continue
+		}
+		links = append(links, shortlinkInfo{
+			Domain:   domain,
+			Code:     code,
+			URL:      target,
+			ShortURL: fmt.Sprintf("https://%s/%s", domain, code),
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string][]shortlinkInfo{"links": links})
+}
+
+func (s *Service) query(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req shortlinkRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Domain = normalizeHost(req.Domain)
+	req.Code = strings.TrimSpace(req.Code)
+	if req.Domain == "" || req.Code == "" {
+		http.Error(w, "missing required fields", http.StatusBadRequest)
+		return
+	}
+	target, ok, err := s.redis.Get(r.Context(), shortlinkKey(req.Domain, req.Code))
+	if err != nil {
+		http.Error(w, "redis get: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if !ok {
+		http.Error(w, "short link not found", http.StatusNotFound)
+		return
+	}
+	resp := map[string]string{
+		"domain":    req.Domain,
+		"code":      req.Code,
+		"url":       target,
+		"short_url": fmt.Sprintf("https://%s/%s", req.Domain, req.Code),
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Service) delete(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req shortlinkRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Domain = normalizeHost(req.Domain)
+	req.Code = strings.TrimSpace(req.Code)
+	if req.Domain == "" || req.Code == "" {
+		http.Error(w, "missing required fields", http.StatusBadRequest)
+		return
+	}
+	deleted, err := s.redis.Del(r.Context(), shortlinkKey(req.Domain, req.Code))
+	if err != nil {
+		http.Error(w, "redis del: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]bool{"deleted": deleted})
+}
+
+func (s *Service) listRobots(w http.ResponseWriter, r *http.Request, _ []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string][]string{"patterns": s.robots.List()})
+}
+
+func (s *Service) addRobot(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req robotRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if err := s.robots.Add(r.Context(), req.Pattern); err != nil {
+		http.Error(w, "add robot pattern: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string][]string{"patterns": s.robots.List()})
+}
+
+func (s *Service) deleteRobot(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req robotRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	deleted, err := s.robots.Delete(r.Context(), req.Pattern)
+	if err != nil {
+		http.Error(w, "delete robot pattern: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]bool{"deleted": deleted})
+}
+
+func (s *Service) serveAdmin(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/admin/")
+	if name == "" || name == "." {
+		name = "index.html"
+	}
+	name = filepath.Clean(name)
+	if strings.HasPrefix(name, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	full := filepath.Join(s.adminDir, name)
+	if _, err := os.Stat(full); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeFile(w, r, full)
+}
+
+func (s *Service) redirectOrAdmin(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/admin") {
+		http.NotFound(w, r)
+		return
+	}
+	if s.robots.Match(r.UserAgent()) {
+		http.Error(w, "blocked user agent", http.StatusForbidden)
+		return
+	}
+	code := strings.Trim(r.URL.Path, "/")
+	if code == "" {
+		http.Redirect(w, r, "/admin/", http.StatusFound)
+		return
+	}
+	if strings.Contains(code, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	host := normalizeHost(r.Host)
+	key := shortlinkKey(host, code)
+	ctx := r.Context()
+	target, ok, err := s.redis.Get(ctx, key)
+	if err != nil {
+		http.Error(w, "redis get: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func shortlinkKey(domain, code string) string {
+	return "sl:" + normalizeHost(domain) + ":" + code
+}
+
+func parseShortlinkKey(key string) (string, string, bool) {
+	parts := strings.SplitN(key, ":", 3)
+	if len(parts) != 3 || parts[0] != "sl" || parts[1] == "" || parts[2] == "" {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
+func normalizeHost(host string) string {
+	host = strings.TrimSpace(host)
+	host = strings.ToLower(host)
+	if host == "" {
+		return ""
+	}
+	if i := strings.IndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+func (s *Service) shortlinkExists(ctx context.Context, domain, code string) (bool, error) {
+	_, ok, err := s.redis.Get(ctx, shortlinkKey(domain, code))
+	return ok, err
+}
+
+func (s *Service) generateUniqueCode(ctx context.Context, domain string, length int) (string, error) {
+	for i := 0; i < 32; i++ {
+		code, err := randomCode(length)
+		if err != nil {
+			return "", err
+		}
+		exists, err := s.shortlinkExists(ctx, domain, code)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return code, nil
+		}
+	}
+	return "", fmt.Errorf("unable to find available code")
+}
+
+func randomCode(length int) (string, error) {
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if length <= 0 {
+		return "", fmt.Errorf("invalid code length")
+	}
+	b := make([]byte, length)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b), nil
+}

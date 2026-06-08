@@ -1,0 +1,22 @@
+server:
+  addr: ":8080"
+  admin_dir: "web/admin"
+
+redis:
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
+
+security:
+  api_key: "abc123"
+  api_secret: "client-secret-key"
+  timestamp_skew_seconds: 60
+  nonce_ttl_seconds: 300
+
+robots:
+  blacklist_path: "configs/COUNTER_Robots_list.txt"
+  redis_key: "robots:blacklist"
+
+logging:
+  dir: "logs"
+  file: "shortlink.log"
