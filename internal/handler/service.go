@@ -12,6 +12,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +28,7 @@ import (
 type ServiceConfig struct {
 	Redis        *redisclient.Client
 	AdminDir     string
+	APIPrefix    string
 	RedirectMode string
 	FrameSecret  string
 	Verifier     *security.Verifier
@@ -36,6 +38,7 @@ type ServiceConfig struct {
 type Service struct {
 	redis        *redisclient.Client
 	adminDir     string
+	apiBasePath  string
 	redirectMode string
 	frameSecret  string
 	verifier     *security.Verifier
@@ -46,6 +49,7 @@ func NewService(cfg ServiceConfig) *Service {
 	return &Service{
 		redis:        cfg.Redis,
 		adminDir:     cfg.AdminDir,
+		apiBasePath:  normalizeAPIBasePath(cfg.APIPrefix),
 		redirectMode: normalizeRedirectMode(cfg.RedirectMode),
 		frameSecret:  cfg.FrameSecret,
 		verifier:     cfg.Verifier,
@@ -56,16 +60,16 @@ func NewService(cfg ServiceConfig) *Service {
 func (s *Service) Router() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.healthz)
-	mux.HandleFunc("/api/create", s.withAuth(s.create))
-	mux.HandleFunc("/api/list", s.withAuth(s.listShortlinks))
-	mux.HandleFunc("/api/query", s.withAuth(s.query))
-	mux.HandleFunc("/api/delete", s.withAuth(s.delete))
-	mux.HandleFunc("/api/domains/list", s.withAuth(s.listDomains))
-	mux.HandleFunc("/api/domains/add", s.withAuth(s.addDomain))
-	mux.HandleFunc("/api/domains/delete", s.withAuth(s.deleteDomain))
-	mux.HandleFunc("/api/robots/list", s.withAuth(s.listRobots))
-	mux.HandleFunc("/api/robots/add", s.withAuth(s.addRobot))
-	mux.HandleFunc("/api/robots/delete", s.withAuth(s.deleteRobot))
+	mux.HandleFunc(s.apiPath("/create"), s.withAuth(s.create))
+	mux.HandleFunc(s.apiPath("/list"), s.withAuth(s.listShortlinks))
+	mux.HandleFunc(s.apiPath("/query"), s.withAuth(s.query))
+	mux.HandleFunc(s.apiPath("/delete"), s.withAuth(s.delete))
+	mux.HandleFunc(s.apiPath("/domains/list"), s.withAuth(s.listDomains))
+	mux.HandleFunc(s.apiPath("/domains/add"), s.withAuth(s.addDomain))
+	mux.HandleFunc(s.apiPath("/domains/delete"), s.withAuth(s.deleteDomain))
+	mux.HandleFunc(s.apiPath("/robots/list"), s.withAuth(s.listRobots))
+	mux.HandleFunc(s.apiPath("/robots/add"), s.withAuth(s.addRobot))
+	mux.HandleFunc(s.apiPath("/robots/delete"), s.withAuth(s.deleteRobot))
 	mux.HandleFunc("/_frame", s.frameTarget)
 	mux.HandleFunc("/admin/", s.serveAdmin)
 	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +86,7 @@ func (s *Service) healthz(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Service) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, s.apiBasePath+"/") {
 			origin := r.Header.Get("Origin")
 			if origin == "" {
 				origin = "*"
@@ -104,8 +108,74 @@ func (s *Service) withAccessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ww := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(ww, r)
-		log.Printf("%s %s %s %d %d %q", r.RemoteAddr, r.Method, r.URL.RequestURI(), ww.status, ww.bytes, r.UserAgent())
+		log.Printf("%s %s %s %d %d %q", clientIP(r), r.Method, r.URL.RequestURI(), ww.status, ww.bytes, r.UserAgent())
 	})
+}
+
+func clientIP(r *http.Request) string {
+	for _, candidate := range forwardedIPs(r) {
+		if ip := normalizeIP(candidate); ip != "" {
+			return ip
+		}
+	}
+	if ip := normalizeIP(r.RemoteAddr); ip != "" {
+		return ip
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func forwardedIPs(r *http.Request) []string {
+	var ips []string
+	if forwarded := strings.TrimSpace(r.Header.Get("Forwarded")); forwarded != "" {
+		ips = append(ips, parseForwardedHeader(forwarded)...)
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		for _, part := range strings.Split(xff, ",") {
+			ips = append(ips, part)
+		}
+	}
+	ips = append(ips,
+		r.Header.Get("X-Real-IP"),
+		r.Header.Get("CF-Connecting-IP"),
+		r.Header.Get("True-Client-IP"),
+	)
+	return ips
+}
+
+func parseForwardedHeader(value string) []string {
+	var ips []string
+	for _, field := range strings.Split(value, ",") {
+		for _, part := range strings.Split(field, ";") {
+			part = strings.TrimSpace(part)
+			if len(part) < 4 || !strings.EqualFold(part[:4], "for=") {
+				continue
+			}
+			ips = append(ips, strings.TrimSpace(part[4:]))
+		}
+	}
+	return ips
+}
+
+func normalizeIP(value string) string {
+	value = strings.TrimSpace(strings.Trim(value, `"`))
+	if value == "" || strings.EqualFold(value, "unknown") {
+		return ""
+	}
+	if strings.HasPrefix(value, "[") && strings.Contains(value, "]") {
+		if host, _, err := net.SplitHostPort(value); err == nil {
+			value = host
+		}
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+		value = strings.TrimPrefix(strings.TrimSuffix(value, "]"), "[")
+	}
+	if ip := net.ParseIP(value); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 type statusResponseWriter struct {
@@ -151,6 +221,18 @@ func (s *Service) withAuth(next func(http.ResponseWriter, *http.Request, []byte)
 		}
 		next(w, r, body)
 	}
+}
+
+func (s *Service) apiPath(suffix string) string {
+	return s.apiBasePath + suffix
+}
+
+func normalizeAPIBasePath(prefix string) string {
+	prefix = strings.ToLower(strings.TrimSpace(strings.Trim(prefix, "/")))
+	if prefix == "" {
+		return "/api"
+	}
+	return "/" + prefix + "/api"
 }
 
 type createRequest struct {
@@ -507,7 +589,7 @@ func (s *Service) serveAdmin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) redirectOrAdmin(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/admin") {
+	if strings.HasPrefix(r.URL.Path, s.apiBasePath+"/") || strings.HasPrefix(r.URL.Path, "/admin") {
 		http.NotFound(w, r)
 		return
 	}
@@ -515,13 +597,9 @@ func (s *Service) redirectOrAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "blocked user agent", http.StatusForbidden)
 		return
 	}
-	code := strings.Trim(r.URL.Path, "/")
+	code := redirectCodeFromPath(r.URL.Path)
 	if code == "" {
 		http.Redirect(w, r, "/admin/", http.StatusFound)
-		return
-	}
-	if strings.Contains(code, "/") {
-		http.NotFound(w, r)
 		return
 	}
 	host := normalizeHost(r.Host)
@@ -540,7 +618,17 @@ func (s *Service) redirectOrAdmin(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	target = mergeRedirectTarget(target, r.URL.Query())
 	s.writeRedirect(w, r, target)
+}
+
+func redirectCodeFromPath(path string) string {
+	trimmed := strings.Trim(path, "/")
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, "/")
+	return parts[0]
 }
 
 func (s *Service) writeRedirect(w http.ResponseWriter, r *http.Request, target string) {
@@ -552,6 +640,36 @@ func (s *Service) writeRedirect(w http.ResponseWriter, r *http.Request, target s
 	default:
 		http.Redirect(w, r, target, http.StatusFound)
 	}
+}
+
+func mergeRedirectTarget(target string, incoming url.Values) string {
+	if len(incoming) == 0 {
+		return target
+	}
+
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return target
+	}
+
+	targetQuery := parsed.Query()
+	changed := false
+	for key, values := range incoming {
+		if _, exists := targetQuery[key]; exists {
+			continue
+		}
+		for _, value := range values {
+			targetQuery.Add(key, value)
+			changed = true
+		}
+	}
+
+	if !changed {
+		return target
+	}
+
+	parsed.RawQuery = targetQuery.Encode()
+	return parsed.String()
 }
 
 func writeImplicitRedirect(w http.ResponseWriter, target string) {

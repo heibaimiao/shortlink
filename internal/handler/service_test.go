@@ -19,12 +19,13 @@ import (
 const (
 	testAPIKey    = "test-key"
 	testAPISecret = "test-secret"
+	testAPIPrefix = "sal3l"
 )
 
 func TestCreateRequiresAllowedDomain(t *testing.T) {
 	svc := newTestService()
 
-	res := doSigned(t, svc, "/api/create", map[string]string{
+	res := doSigned(t, svc, testAPIPath("/create"), map[string]string{
 		"domain": "go.example.com",
 		"code":   "abc",
 		"url":    "https://example.com/page",
@@ -38,7 +39,7 @@ func TestCreateRequiresAllowedDomain(t *testing.T) {
 func TestDirectAPIGetReturnsNotFound(t *testing.T) {
 	svc := newTestService()
 
-	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/api/domains/list", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com"+testAPIPath("/domains/list"), nil)
 	res := httptest.NewRecorder()
 	svc.ServeHTTP(res, req)
 
@@ -50,7 +51,7 @@ func TestDirectAPIGetReturnsNotFound(t *testing.T) {
 func TestUnsignedAPIPostReturnsNotFound(t *testing.T) {
 	svc := newTestService()
 
-	req := httptest.NewRequest(http.MethodPost, "http://go.example.com/api/domains/list", strings.NewReader("{}"))
+	req := httptest.NewRequest(http.MethodPost, "http://go.example.com"+testAPIPath("/domains/list"), strings.NewReader("{}"))
 	res := httptest.NewRecorder()
 	svc.ServeHTTP(res, req)
 
@@ -65,7 +66,7 @@ func TestUnsignedAPIPostReturnsNotFound(t *testing.T) {
 func TestAPICORSAllowsAnyHeader(t *testing.T) {
 	svc := newTestService()
 
-	req := httptest.NewRequest(http.MethodOptions, "http://go.example.com/api/domains/list", nil)
+	req := httptest.NewRequest(http.MethodOptions, "http://go.example.com"+testAPIPath("/domains/list"), nil)
 	req.Header.Set("Origin", "https://admin.example.com")
 	res := httptest.NewRecorder()
 	svc.ServeHTTP(res, req)
@@ -81,14 +82,14 @@ func TestAPICORSAllowsAnyHeader(t *testing.T) {
 func TestAllowedDomainCanCreateAndRedirect(t *testing.T) {
 	svc := newTestService()
 
-	add := doSigned(t, svc, "/api/domains/add", map[string]string{
+	add := doSigned(t, svc, testAPIPath("/domains/add"), map[string]string{
 		"domain": "go.example.com",
 	})
 	if add.Code != http.StatusOK {
 		t.Fatalf("add status = %d, want %d; body: %s", add.Code, http.StatusOK, add.Body.String())
 	}
 
-	create := doSigned(t, svc, "/api/create", map[string]string{
+	create := doSigned(t, svc, testAPIPath("/create"), map[string]string{
 		"domain": "go.example.com",
 		"code":   "abc",
 		"url":    "https://example.com/page",
@@ -97,38 +98,69 @@ func TestAllowedDomainCanCreateAndRedirect(t *testing.T) {
 		t.Fatalf("create status = %d, want %d; body: %s", create.Code, http.StatusOK, create.Body.String())
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc?uid=123&channel=douyin", nil)
 	res := httptest.NewRecorder()
 	svc.ServeHTTP(res, req)
 
 	if res.Code != http.StatusFound {
 		t.Fatalf("redirect status = %d, want %d; body: %s", res.Code, http.StatusFound, res.Body.String())
 	}
-	if got := res.Header().Get("Location"); got != "https://example.com/page" {
-		t.Fatalf("Location = %q, want %q", got, "https://example.com/page")
+	if got := res.Header().Get("Location"); got != "https://example.com/page?channel=douyin&uid=123" {
+		t.Fatalf("Location = %q, want %q", got, "https://example.com/page?channel=douyin&uid=123")
 	}
 }
 
-func TestImplicitRedirectReturnsHTML(t *testing.T) {
-	svc := newTestServiceWithRedirectMode("implicit")
+func TestRedirectIgnoresTrailingPathSegments(t *testing.T) {
+	svc := newTestService()
 
-	add := doSigned(t, svc, "/api/domains/add", map[string]string{
+	add := doSigned(t, svc, testAPIPath("/domains/add"), map[string]string{
 		"domain": "go.example.com",
 	})
 	if add.Code != http.StatusOK {
 		t.Fatalf("add status = %d, want %d; body: %s", add.Code, http.StatusOK, add.Body.String())
 	}
 
-	create := doSigned(t, svc, "/api/create", map[string]string{
+	create := doSigned(t, svc, testAPIPath("/create"), map[string]string{
 		"domain": "go.example.com",
-		"code":   "abc",
-		"url":    "https://example.com/page?x=1&y=2",
+		"code":   "HtA6OJ",
+		"url":    "https://example.com/page",
 	})
 	if create.Code != http.StatusOK {
 		t.Fatalf("create status = %d, want %d; body: %s", create.Code, http.StatusOK, create.Body.String())
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/HtA6OJ/2022?appName=tuiqiu&channel=9998&apptype=0&aid=31018", nil)
+	res := httptest.NewRecorder()
+	svc.ServeHTTP(res, req)
+
+	if res.Code != http.StatusFound {
+		t.Fatalf("redirect status = %d, want %d; body: %s", res.Code, http.StatusFound, res.Body.String())
+	}
+	if got := res.Header().Get("Location"); got != "https://example.com/page?aid=31018&appName=tuiqiu&apptype=0&channel=9998" {
+		t.Fatalf("Location = %q, want %q", got, "https://example.com/page?aid=31018&appName=tuiqiu&apptype=0&channel=9998")
+	}
+}
+
+func TestImplicitRedirectReturnsHTML(t *testing.T) {
+	svc := newTestServiceWithRedirectMode("implicit")
+
+	add := doSigned(t, svc, testAPIPath("/domains/add"), map[string]string{
+		"domain": "go.example.com",
+	})
+	if add.Code != http.StatusOK {
+		t.Fatalf("add status = %d, want %d; body: %s", add.Code, http.StatusOK, add.Body.String())
+	}
+
+	create := doSigned(t, svc, testAPIPath("/create"), map[string]string{
+		"domain": "go.example.com",
+		"code":   "abc",
+		"url":    "https://example.com/page?from=target",
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create status = %d, want %d; body: %s", create.Code, http.StatusOK, create.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc?uid=123&from=request", nil)
 	res := httptest.NewRecorder()
 	svc.ServeHTTP(res, req)
 
@@ -139,10 +171,10 @@ func TestImplicitRedirectReturnsHTML(t *testing.T) {
 		t.Fatalf("Location = %q, want empty", got)
 	}
 	body := res.Body.String()
-	if !strings.Contains(body, `location.replace("https://example.com/page?x=1\u0026y=2")`) {
+	if !strings.Contains(body, `location.replace("https://example.com/page?from=target\u0026uid=123")`) {
 		t.Fatalf("body missing location.replace target: %s", body)
 	}
-	if !strings.Contains(body, "0;url=https://example.com/page?x=1&amp;y=2") {
+	if !strings.Contains(body, "0;url=https://example.com/page?from=target&amp;uid=123") {
 		t.Fatalf("body missing meta refresh target: %s", body)
 	}
 }
@@ -150,7 +182,7 @@ func TestImplicitRedirectReturnsHTML(t *testing.T) {
 func TestFrameRedirectReturnsEncryptedIframe(t *testing.T) {
 	svc := newTestServiceWithRedirectMode("frame")
 
-	add := doSigned(t, svc, "/api/domains/add", map[string]string{
+	add := doSigned(t, svc, testAPIPath("/domains/add"), map[string]string{
 		"domain": "go.example.com",
 	})
 	if add.Code != http.StatusOK {
@@ -158,7 +190,7 @@ func TestFrameRedirectReturnsEncryptedIframe(t *testing.T) {
 	}
 
 	target := "https://landing.example.com/page?x=1&y=2"
-	create := doSigned(t, svc, "/api/create", map[string]string{
+	create := doSigned(t, svc, testAPIPath("/create"), map[string]string{
 		"domain": "go.example.com",
 		"code":   "abc",
 		"url":    target,
@@ -167,7 +199,7 @@ func TestFrameRedirectReturnsEncryptedIframe(t *testing.T) {
 		t.Fatalf("create status = %d, want %d; body: %s", create.Code, http.StatusOK, create.Body.String())
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc?uid=123", nil)
 	res := httptest.NewRecorder()
 	svc.ServeHTTP(res, req)
 
@@ -190,8 +222,8 @@ func TestFrameRedirectReturnsEncryptedIframe(t *testing.T) {
 	if frameRes.Code != http.StatusFound {
 		t.Fatalf("frame status = %d, want %d; body: %s", frameRes.Code, http.StatusFound, frameRes.Body.String())
 	}
-	if got := frameRes.Header().Get("Location"); got != target {
-		t.Fatalf("Location = %q, want %q", got, target)
+	if got := frameRes.Header().Get("Location"); got != "https://landing.example.com/page?uid=123&x=1&y=2" {
+		t.Fatalf("Location = %q, want %q", got, "https://landing.example.com/page?uid=123&x=1&y=2")
 	}
 }
 
@@ -202,7 +234,7 @@ func TestAdminCanQueryAndDeleteLinkForRemovedDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	query := doSigned(t, svc, "/api/query", map[string]string{
+	query := doSigned(t, svc, testAPIPath("/query"), map[string]string{
 		"domain": "old.example.com",
 		"code":   "abc",
 	})
@@ -210,7 +242,7 @@ func TestAdminCanQueryAndDeleteLinkForRemovedDomain(t *testing.T) {
 		t.Fatalf("query status = %d, want %d; body: %s", query.Code, http.StatusOK, query.Body.String())
 	}
 
-	del := doSigned(t, svc, "/api/delete", map[string]string{
+	del := doSigned(t, svc, testAPIPath("/delete"), map[string]string{
 		"domain": "old.example.com",
 		"code":   "abc",
 	})
@@ -221,6 +253,36 @@ func TestAdminCanQueryAndDeleteLinkForRemovedDomain(t *testing.T) {
 		t.Fatal(err)
 	} else if ok {
 		t.Fatal("shortlink still exists after delete")
+	}
+}
+
+func TestClientIPPrefersForwardedHeaders(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	req.RemoteAddr = "10.0.0.8:12345"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.8")
+	req.Header.Set("X-Real-IP", "10.0.0.9")
+
+	if got := clientIP(req); got != "203.0.113.9" {
+		t.Fatalf("clientIP = %q, want %q", got, "203.0.113.9")
+	}
+}
+
+func TestClientIPSupportsForwardedHeader(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	req.RemoteAddr = "10.0.0.8:12345"
+	req.Header.Set("Forwarded", `for=198.51.100.7:8443;proto=https, for="[2001:db8::1]:4711"`)
+
+	if got := clientIP(req); got != "198.51.100.7" {
+		t.Fatalf("clientIP = %q, want %q", got, "198.51.100.7")
+	}
+}
+
+func TestClientIPFallsBackToRemoteAddr(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	req.RemoteAddr = "198.51.100.10:54321"
+
+	if got := clientIP(req); got != "198.51.100.10" {
+		t.Fatalf("clientIP = %q, want %q", got, "198.51.100.10")
 	}
 }
 
@@ -249,11 +311,16 @@ func newTestServiceWithRedisAndRedirectMode(redirectMode string) (http.Handler, 
 	})
 	svc := NewService(ServiceConfig{
 		Redis:        redis,
+		APIPrefix:    testAPIPrefix,
 		RedirectMode: redirectMode,
 		FrameSecret:  testAPISecret,
 		Verifier:     verifier,
 	})
 	return svc.Router(), redis
+}
+
+func testAPIPath(suffix string) string {
+	return "/" + testAPIPrefix + "/api" + suffix
 }
 
 func extractFrameURL(t *testing.T, body string) string {

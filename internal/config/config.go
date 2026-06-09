@@ -20,6 +20,7 @@ type Config struct {
 type ServerConfig struct {
 	Addr         string
 	AdminDir     string
+	APIPrefix    string
 	RedirectMode string
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
@@ -63,6 +64,7 @@ func defaults() Config {
 		Server: ServerConfig{
 			Addr:         ":8080",
 			AdminDir:     "web/admin",
+			APIPrefix:    "v04gisi0",
 			RedirectMode: "frame",
 			ReadTimeout:  5 * time.Second,
 			WriteTimeout: 5 * time.Second,
@@ -95,6 +97,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("SHORTLINK_ADMIN_DIR"); v != "" {
 		cfg.Server.AdminDir = v
+	}
+	if v := os.Getenv("SHORTLINK_API_PREFIX"); v != "" {
+		cfg.Server.APIPrefix = v
 	}
 	if v := os.Getenv("SHORTLINK_REDIRECT_MODE"); v != "" {
 		cfg.Server.RedirectMode = normalizeRedirectMode(v)
@@ -176,6 +181,8 @@ func applyYAML(path string, cfg *Config) error {
 				cfg.Server.Addr = val
 			case "admin_dir":
 				cfg.Server.AdminDir = val
+			case "api_prefix":
+				cfg.Server.APIPrefix = val
 			case "redirect_mode":
 				cfg.Server.RedirectMode = normalizeRedirectMode(val)
 			}

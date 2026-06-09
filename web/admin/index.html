@@ -510,7 +510,7 @@
           <div class="panel-body settings">
             <div class="field">
               <label for="apiBase">Base URL</label>
-              <input id="apiBase" placeholder="http://localhost:8080" autocomplete="off" />
+              <input id="apiBase" placeholder="http://localhost:8080/v04gisi0" autocomplete="off" />
             </div>
             <div class="grid">
               <div class="field">
@@ -553,6 +553,8 @@
 
   <script>
     const $ = (id) => document.getElementById(id);
+    const settingsStorageKey = "shortlink-admin-settings";
+    const requestTimeoutMs = 10000;
 
     function hex(buffer) {
       return Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -596,9 +598,28 @@
       return location.origin;
     }
 
+    function loadSettings() {
+      try {
+        return JSON.parse(localStorage.getItem(settingsStorageKey) || "{}");
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function saveSettings() {
+      const settings = {
+        apiBase: $("apiBase").value.trim(),
+        apiKey: $("apiKey").value.trim(),
+        apiSecret: $("apiSecret").value.trim()
+      };
+      try {
+        localStorage.setItem(settingsStorageKey, JSON.stringify(settings));
+      } catch (_) {}
+    }
+
     function apiURL(path) {
       const base = $("apiBase").value.trim() || defaultAPIBase();
-      return new URL(path, base.replace(/\/+$/, "") + "/").toString();
+      return new URL(`api${path}`, base.replace(/\/+$/, "") + "/").toString();
     }
 
     function setResponse(kind, text) {
@@ -653,6 +674,10 @@
         row.append(code, btn);
         list.append(row);
       }
+    }
+
+    function hasAPISettings() {
+      return Boolean($("apiBase").value.trim() && $("apiKey").value.trim() && $("apiSecret").value.trim());
     }
 
     function renderRobots(patterns) {
@@ -743,6 +768,12 @@
       const endpoint = apiURL(path);
       const apiKey = $("apiKey").value.trim();
       const apiSecret = $("apiSecret").value.trim();
+      if (!apiKey) {
+        throw new Error("API Key is required.");
+      }
+      if (!apiSecret) {
+        throw new Error("API Secret is required.");
+      }
       const timestamp = Math.floor(Date.now() / 1000).toString();
       const nonce = crypto.randomUUID();
       const signature = await hmacSha256(apiSecret, `${apiKey}|${timestamp}|${nonce}|${body}`);
@@ -757,17 +788,30 @@
         JSON.stringify(payload, null, 2)
       ].join("\n");
       const started = performance.now();
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-API-Key": apiKey,
-          "X-Timestamp": timestamp,
-          "X-Nonce": nonce,
-          "X-Signature": signature
-        },
-        body
-      });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+      let res;
+      try {
+        res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-API-Key": apiKey,
+            "X-Timestamp": timestamp,
+            "X-Nonce": nonce,
+            "X-Signature": signature
+          },
+          body,
+          signal: controller.signal
+        });
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          throw new Error(`Request timed out after ${Math.round(requestTimeoutMs / 1000)}s.`);
+        }
+        throw err;
+      } finally {
+        clearTimeout(timeout);
+      }
       const text = await res.text();
       const elapsed = Math.round(performance.now() - started);
       $("responseView").textContent = formatBody(text);
@@ -830,7 +874,7 @@
       setHealth("busy", "Loading links");
       try {
         const payload = { domain: $("domain").value.trim() };
-        const result = await signedFetch("/api/list", payload);
+        const result = await signedFetch("/list", payload);
         if (result.json && result.json.links) {
           renderShortlinks(result.json.links);
         }
@@ -859,7 +903,7 @@
           setResponse("err", validationError);
           return;
         }
-        const paths = { create: "/api/create", query: "/api/query", delete: "/api/delete" };
+        const paths = { create: "/create", query: "/query", delete: "/delete" };
         const result = await signedFetch(paths[action], payload);
         if (action === "create" && result.res.ok) {
           $("code").value = "";
@@ -891,7 +935,7 @@
       buttons.forEach((btn) => btn.disabled = true);
       setHealth("busy", "Sending request");
       try {
-        const paths = { list: "/api/domains/list", add: "/api/domains/add", delete: "/api/domains/delete" };
+        const paths = { list: "/domains/list", add: "/domains/add", delete: "/domains/delete" };
         const payload = action === "list" ? {} : {
           domain: $("domainAdmin").value.trim(),
           delete_links: $("deleteDomainLinks").checked
@@ -929,7 +973,7 @@
       buttons.forEach((btn) => btn.disabled = true);
       setHealth("busy", "Sending request");
       try {
-        const paths = { list: "/api/robots/list", add: "/api/robots/add", delete: "/api/robots/delete" };
+        const paths = { list: "/robots/list", add: "/robots/add", delete: "/robots/delete" };
         const payload = action === "list" ? {} : { pattern: $("robotPattern").value.trim() };
         if (action !== "list" && !payload.pattern) {
           setResponse("err", "Robot pattern is required.");
@@ -960,12 +1004,27 @@
     $("robotListBtn").addEventListener("click", () => runRobot("list"));
     $("robotAddBtn").addEventListener("click", () => runRobot("add"));
     $("robotDeleteBtn").addEventListener("click", () => runRobot("delete"));
-    $("apiBase").value = defaultAPIBase();
+    const savedSettings = loadSettings();
+    $("apiBase").value = savedSettings.apiBase || defaultAPIBase();
+    $("apiKey").value = savedSettings.apiKey || "";
+    $("apiSecret").value = savedSettings.apiSecret || "";
+    $("apiBase").addEventListener("input", saveSettings);
+    $("apiKey").addEventListener("input", saveSettings);
+    $("apiSecret").addEventListener("input", saveSettings);
     renderDomains([]);
     renderRobots([]);
     renderShortlinks([]);
-    runDomain("list");
-    runShortlinkList();
+    if (hasAPISettings()) {
+      runDomain("list");
+      runRobot("list");
+      runShortlinkList();
+    } else {
+      $("requestMeta").textContent = "Waiting";
+      $("responseView").textContent = "Fill Base URL, API Key, and API Secret to start.";
+      $("responseMeta").textContent = "Idle";
+      setStatus("ok", "Waiting for API settings.");
+      setHealth("ok", "Ready");
+    }
   </script>
 </body>
 </html>

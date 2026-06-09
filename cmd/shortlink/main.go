@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"shortlink/internal/config"
 	"shortlink/internal/handler"
@@ -58,9 +61,15 @@ func main() {
 	}
 	log.Printf("loaded %d robot blacklist patterns", robots.Len())
 
+	apiPrefix, err := apiPrefixOrRandom(cfg.Server.APIPrefix)
+	if err != nil {
+		log.Fatalf("generate api prefix: %v", err)
+	}
+
 	svc := handler.NewService(handler.ServiceConfig{
 		Redis:        redisClient,
 		AdminDir:     cfg.Server.AdminDir,
+		APIPrefix:    apiPrefix,
 		RedirectMode: cfg.Server.RedirectMode,
 		FrameSecret:  cfg.Security.APISecret,
 		Verifier:     verifier,
@@ -76,5 +85,24 @@ func main() {
 	}
 
 	log.Printf("shortlink gateway listening on %s", cfg.Server.Addr)
+	log.Printf("management api base path: /%s/api", apiPrefix)
 	log.Fatal(server.ListenAndServe())
+}
+
+func apiPrefixOrRandom(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(strings.Trim(value, "/")))
+	if value != "" {
+		return value, nil
+	}
+
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	buf := make([]byte, 5)
+	randBytes := make([]byte, len(buf))
+	if _, err := rand.Read(randBytes); err != nil {
+		return "", fmt.Errorf("read random: %w", err)
+	}
+	for i, b := range randBytes {
+		buf[i] = alphabet[int(b)%len(alphabet)]
+	}
+	return string(buf), nil
 }
