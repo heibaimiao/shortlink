@@ -58,6 +58,7 @@ http://localhost:8080/admin/
 server:
   addr: ":8080"
   admin_dir: "web/admin"
+  redirect_mode: "frame"
 
 redis:
   addr: "127.0.0.1:6379"
@@ -87,6 +88,7 @@ logging:
 SHORTLINK_CONFIG=./configs/config.yaml
 SHORTLINK_SERVER_ADDR=:8080
 SHORTLINK_ADMIN_DIR=./web/admin
+SHORTLINK_REDIRECT_MODE=frame
 SHORTLINK_ROBOTS_BLACKLIST=./configs/COUNTER_Robots_list.txt
 SHORTLINK_ROBOTS_REDIS_KEY=robots:blacklist
 SHORTLINK_LOG_DIR=./logs
@@ -193,6 +195,39 @@ export SHORTLINK_ADMIN_DIR=/opt/shortlink-admin
 ```
 
 如果不部署管理页，`/admin/` 会返回 404，但短链跳转和 API 不受影响。
+
+## 跳转模式
+
+默认短链访问返回 iframe 隐式模式：
+
+```yaml
+server:
+  redirect_mode: "frame"
+```
+
+`frame` 模式下，短链命中后服务端返回 `200 text/html`，浏览器地址栏保持短链域名。外层页面不会包含明文目标 URL，只会包含加密后的 `/_frame?to=<token>`；iframe 请求该地址后，服务端解密 token 并让 iframe 内部加载目标地址。
+
+如果需要恢复标准 302，可以改为：
+
+```yaml
+server:
+  redirect_mode: "302"
+```
+
+如果需要不使用 iframe、但仍返回 HTML 页面内跳转，可以改为：
+
+```yaml
+server:
+  redirect_mode: "implicit"
+```
+
+也可以用环境变量覆盖：
+
+```bash
+export SHORTLINK_REDIRECT_MODE=frame
+```
+
+域名白名单、机器人拦截、Redis 短链映射等逻辑保持不变。注意：iframe 模式能避免外层页面源码暴露目标 URL，但浏览器网络请求、目标站安全策略、`X-Frame-Options` 或 CSP 仍可能暴露或阻止目标页面加载。
 
 ## 常用接口
 

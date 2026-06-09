@@ -1,6 +1,7 @@
 server:
   addr: ":8080"
   admin_dir: "web/admin"
+  redirect_mode: "frame"
 
 redis:
   addr: "127.0.0.1:6379"

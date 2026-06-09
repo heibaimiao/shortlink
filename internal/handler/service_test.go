@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +32,49 @@ func TestCreateRequiresAllowedDomain(t *testing.T) {
 
 	if res.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d; body: %s", res.Code, http.StatusForbidden, res.Body.String())
+	}
+}
+
+func TestDirectAPIGetReturnsNotFound(t *testing.T) {
+	svc := newTestService()
+
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/api/domains/list", nil)
+	res := httptest.NewRecorder()
+	svc.ServeHTTP(res, req)
+
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d; body: %s", res.Code, http.StatusNotFound, res.Body.String())
+	}
+}
+
+func TestUnsignedAPIPostReturnsNotFound(t *testing.T) {
+	svc := newTestService()
+
+	req := httptest.NewRequest(http.MethodPost, "http://go.example.com/api/domains/list", strings.NewReader("{}"))
+	res := httptest.NewRecorder()
+	svc.ServeHTTP(res, req)
+
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d; body: %s", res.Code, http.StatusNotFound, res.Body.String())
+	}
+	if strings.Contains(res.Body.String(), "invalid api key") {
+		t.Fatalf("body leaks auth error: %s", res.Body.String())
+	}
+}
+
+func TestAPICORSAllowsAnyHeader(t *testing.T) {
+	svc := newTestService()
+
+	req := httptest.NewRequest(http.MethodOptions, "http://go.example.com/api/domains/list", nil)
+	req.Header.Set("Origin", "https://admin.example.com")
+	res := httptest.NewRecorder()
+	svc.ServeHTTP(res, req)
+
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d; body: %s", res.Code, http.StatusNoContent, res.Body.String())
+	}
+	if got := res.Header().Get("Access-Control-Allow-Headers"); got != "*" {
+		t.Fatalf("Access-Control-Allow-Headers = %q, want *", got)
 	}
 }
 
@@ -61,6 +106,92 @@ func TestAllowedDomainCanCreateAndRedirect(t *testing.T) {
 	}
 	if got := res.Header().Get("Location"); got != "https://example.com/page" {
 		t.Fatalf("Location = %q, want %q", got, "https://example.com/page")
+	}
+}
+
+func TestImplicitRedirectReturnsHTML(t *testing.T) {
+	svc := newTestServiceWithRedirectMode("implicit")
+
+	add := doSigned(t, svc, "/api/domains/add", map[string]string{
+		"domain": "go.example.com",
+	})
+	if add.Code != http.StatusOK {
+		t.Fatalf("add status = %d, want %d; body: %s", add.Code, http.StatusOK, add.Body.String())
+	}
+
+	create := doSigned(t, svc, "/api/create", map[string]string{
+		"domain": "go.example.com",
+		"code":   "abc",
+		"url":    "https://example.com/page?x=1&y=2",
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create status = %d, want %d; body: %s", create.Code, http.StatusOK, create.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	res := httptest.NewRecorder()
+	svc.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("redirect status = %d, want %d; body: %s", res.Code, http.StatusOK, res.Body.String())
+	}
+	if got := res.Header().Get("Location"); got != "" {
+		t.Fatalf("Location = %q, want empty", got)
+	}
+	body := res.Body.String()
+	if !strings.Contains(body, `location.replace("https://example.com/page?x=1\u0026y=2")`) {
+		t.Fatalf("body missing location.replace target: %s", body)
+	}
+	if !strings.Contains(body, "0;url=https://example.com/page?x=1&amp;y=2") {
+		t.Fatalf("body missing meta refresh target: %s", body)
+	}
+}
+
+func TestFrameRedirectReturnsEncryptedIframe(t *testing.T) {
+	svc := newTestServiceWithRedirectMode("frame")
+
+	add := doSigned(t, svc, "/api/domains/add", map[string]string{
+		"domain": "go.example.com",
+	})
+	if add.Code != http.StatusOK {
+		t.Fatalf("add status = %d, want %d; body: %s", add.Code, http.StatusOK, add.Body.String())
+	}
+
+	target := "https://landing.example.com/page?x=1&y=2"
+	create := doSigned(t, svc, "/api/create", map[string]string{
+		"domain": "go.example.com",
+		"code":   "abc",
+		"url":    target,
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create status = %d, want %d; body: %s", create.Code, http.StatusOK, create.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	res := httptest.NewRecorder()
+	svc.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("redirect status = %d, want %d; body: %s", res.Code, http.StatusOK, res.Body.String())
+	}
+	body := res.Body.String()
+	if strings.Contains(body, "landing.example.com") || strings.Contains(body, target) {
+		t.Fatalf("body leaks target URL: %s", body)
+	}
+	frameURL := extractFrameURL(t, body)
+	if !strings.HasPrefix(frameURL, "/_frame?to=") {
+		t.Fatalf("frame src = %q, want encrypted frame endpoint", frameURL)
+	}
+
+	frameReq := httptest.NewRequest(http.MethodGet, "http://go.example.com"+frameURL, nil)
+	frameRes := httptest.NewRecorder()
+	svc.ServeHTTP(frameRes, frameReq)
+
+	if frameRes.Code != http.StatusFound {
+		t.Fatalf("frame status = %d, want %d; body: %s", frameRes.Code, http.StatusFound, frameRes.Body.String())
+	}
+	if got := frameRes.Header().Get("Location"); got != target {
+		t.Fatalf("Location = %q, want %q", got, target)
 	}
 }
 
@@ -98,7 +229,16 @@ func newTestService() http.Handler {
 	return handler
 }
 
+func newTestServiceWithRedirectMode(redirectMode string) http.Handler {
+	handler, _ := newTestServiceWithRedisAndRedirectMode(redirectMode)
+	return handler
+}
+
 func newTestServiceWithRedis() (http.Handler, *redisclient.Client) {
+	return newTestServiceWithRedisAndRedirectMode("")
+}
+
+func newTestServiceWithRedisAndRedirectMode(redirectMode string) (http.Handler, *redisclient.Client) {
 	redis := redisclient.New(redisclient.Options{Addr: "memory"})
 	verifier := security.NewVerifier(security.VerifierConfig{
 		APIKey:        testAPIKey,
@@ -108,10 +248,32 @@ func newTestServiceWithRedis() (http.Handler, *redisclient.Client) {
 		Redis:         redis,
 	})
 	svc := NewService(ServiceConfig{
-		Redis:    redis,
-		Verifier: verifier,
+		Redis:        redis,
+		RedirectMode: redirectMode,
+		FrameSecret:  testAPISecret,
+		Verifier:     verifier,
 	})
 	return svc.Router(), redis
+}
+
+func extractFrameURL(t *testing.T, body string) string {
+	t.Helper()
+
+	const prefix = `<iframe src="`
+	start := strings.Index(body, prefix)
+	if start < 0 {
+		t.Fatalf("body missing iframe: %s", body)
+	}
+	start += len(prefix)
+	end := strings.Index(body[start:], `"`)
+	if end < 0 {
+		t.Fatalf("body has unterminated iframe src: %s", body)
+	}
+	frameURL, err := url.QueryUnescape(body[start : start+end])
+	if err != nil {
+		t.Fatalf("decode iframe src: %v", err)
+	}
+	return frameURL
 }
 
 func doSigned(t *testing.T, handler http.Handler, path string, payload any) *httptest.ResponseRecorder {

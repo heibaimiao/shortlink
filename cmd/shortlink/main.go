@@ -59,10 +59,12 @@ func main() {
 	log.Printf("loaded %d robot blacklist patterns", robots.Len())
 
 	svc := handler.NewService(handler.ServiceConfig{
-		Redis:    redisClient,
-		AdminDir: cfg.Server.AdminDir,
-		Verifier: verifier,
-		Robots:   robots,
+		Redis:        redisClient,
+		AdminDir:     cfg.Server.AdminDir,
+		RedirectMode: cfg.Server.RedirectMode,
+		FrameSecret:  cfg.Security.APISecret,
+		Verifier:     verifier,
+		Robots:       robots,
 	})
 
 	server := &http.Server{

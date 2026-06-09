@@ -2,9 +2,14 @@ package handler
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -20,25 +25,31 @@ import (
 )
 
 type ServiceConfig struct {
-	Redis    *redisclient.Client
-	AdminDir string
-	Verifier *security.Verifier
-	Robots   *robotblock.Blocklist
+	Redis        *redisclient.Client
+	AdminDir     string
+	RedirectMode string
+	FrameSecret  string
+	Verifier     *security.Verifier
+	Robots       *robotblock.Blocklist
 }
 
 type Service struct {
-	redis    *redisclient.Client
-	adminDir string
-	verifier *security.Verifier
-	robots   *robotblock.Blocklist
+	redis        *redisclient.Client
+	adminDir     string
+	redirectMode string
+	frameSecret  string
+	verifier     *security.Verifier
+	robots       *robotblock.Blocklist
 }
 
 func NewService(cfg ServiceConfig) *Service {
 	return &Service{
-		redis:    cfg.Redis,
-		adminDir: cfg.AdminDir,
-		verifier: cfg.Verifier,
-		robots:   cfg.Robots,
+		redis:        cfg.Redis,
+		adminDir:     cfg.AdminDir,
+		redirectMode: normalizeRedirectMode(cfg.RedirectMode),
+		frameSecret:  cfg.FrameSecret,
+		verifier:     cfg.Verifier,
+		robots:       cfg.Robots,
 	}
 }
 
@@ -55,6 +66,7 @@ func (s *Service) Router() http.Handler {
 	mux.HandleFunc("/api/robots/list", s.withAuth(s.listRobots))
 	mux.HandleFunc("/api/robots/add", s.withAuth(s.addRobot))
 	mux.HandleFunc("/api/robots/delete", s.withAuth(s.deleteRobot))
+	mux.HandleFunc("/_frame", s.frameTarget)
 	mux.HandleFunc("/admin/", s.serveAdmin)
 	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/", http.StatusMovedPermanently)
@@ -77,7 +89,7 @@ func (s *Service) withCORS(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Timestamp, X-Nonce, X-Signature")
+			w.Header().Set("Access-Control-Allow-Headers", "*")
 			w.Header().Set("Vary", "Origin")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
@@ -123,6 +135,10 @@ func (w *statusResponseWriter) Write(p []byte) (int, error) {
 
 func (s *Service) withAuth(next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		_ = r.Body.Close()
 		if err != nil {
@@ -130,7 +146,7 @@ func (s *Service) withAuth(next func(http.ResponseWriter, *http.Request, []byte)
 			return
 		}
 		if err := s.verifier.Verify(r.Context(), r, body); err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
+			http.NotFound(w, r)
 			return
 		}
 		next(w, r, body)
@@ -524,7 +540,145 @@ func (s *Service) redirectOrAdmin(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	s.writeRedirect(w, r, target)
+}
+
+func (s *Service) writeRedirect(w http.ResponseWriter, r *http.Request, target string) {
+	switch s.redirectMode {
+	case "frame":
+		s.writeFrameRedirect(w, r, target)
+	case "implicit":
+		writeImplicitRedirect(w, target)
+	default:
+		http.Redirect(w, r, target, http.StatusFound)
+	}
+}
+
+func writeImplicitRedirect(w http.ResponseWriter, target string) {
+	targetJS, err := json.Marshal(target)
+	if err != nil {
+		http.Error(w, "encode redirect target: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="refresh" content="0;url=%s">
+  <title>Redirecting</title>
+</head>
+<body>
+  <script>location.replace(%s);</script>
+</body>
+</html>`, html.EscapeString(target), targetJS)
+}
+
+func (s *Service) writeFrameRedirect(w http.ResponseWriter, r *http.Request, target string) {
+	token, err := sealFrameTarget(target, s.frameSecret)
+	if err != nil {
+		http.Error(w, "encode frame target: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	frameURL := "/_frame?to=" + url.QueryEscape(token)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>%s</title>
+  <style>
+    html, body, iframe { width: 100%%; height: 100%%; margin: 0; border: 0; }
+    body { overflow: hidden; background: #fff; }
+  </style>
+</head>
+<body>
+  <iframe src="%s" referrerpolicy="no-referrer" allowfullscreen></iframe>
+</body>
+</html>`, html.EscapeString(r.Host), html.EscapeString(frameURL))
+}
+
+func (s *Service) frameTarget(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.URL.Query().Get("to")
+	if token == "" {
+		http.NotFound(w, r)
+		return
+	}
+	target, err := openFrameTarget(token, s.frameSecret)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func sealFrameTarget(target, secret string) (string, error) {
+	if strings.TrimSpace(secret) == "" {
+		return "", fmt.Errorf("missing frame secret")
+	}
+	aead, err := frameAEAD(secret)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := aead.Seal(nonce, nonce, []byte(target), nil)
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func openFrameTarget(token, secret string) (string, error) {
+	aead, err := frameAEAD(secret)
+	if err != nil {
+		return "", err
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) < aead.NonceSize() {
+		return "", fmt.Errorf("invalid token")
+	}
+	nonce := raw[:aead.NonceSize()]
+	ciphertext := raw[aead.NonceSize():]
+	plain, err := aead.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		return "", err
+	}
+	target := string(plain)
+	if _, err := url.ParseRequestURI(target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func frameAEAD(secret string) (cipher.AEAD, error) {
+	key := sha256.Sum256([]byte("shortlink-frame:" + secret))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func normalizeRedirectMode(mode string) string {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "implicit" || mode == "frame" {
+		return mode
+	}
+	return "302"
 }
 
 func shortlinkKey(domain, code string) string {

@@ -20,6 +20,7 @@ type Config struct {
 type ServerConfig struct {
 	Addr         string
 	AdminDir     string
+	RedirectMode string
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
 	IdleTimeout  time.Duration
@@ -62,6 +63,7 @@ func defaults() Config {
 		Server: ServerConfig{
 			Addr:         ":8080",
 			AdminDir:     "web/admin",
+			RedirectMode: "frame",
 			ReadTimeout:  5 * time.Second,
 			WriteTimeout: 5 * time.Second,
 			IdleTimeout:  60 * time.Second,
@@ -93,6 +95,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("SHORTLINK_ADMIN_DIR"); v != "" {
 		cfg.Server.AdminDir = v
+	}
+	if v := os.Getenv("SHORTLINK_REDIRECT_MODE"); v != "" {
+		cfg.Server.RedirectMode = normalizeRedirectMode(v)
 	}
 	if v := os.Getenv("REDIS_ADDR"); v != "" {
 		cfg.Redis.Addr = v
@@ -171,6 +176,8 @@ func applyYAML(path string, cfg *Config) error {
 				cfg.Server.Addr = val
 			case "admin_dir":
 				cfg.Server.AdminDir = val
+			case "redirect_mode":
+				cfg.Server.RedirectMode = normalizeRedirectMode(val)
 			}
 		case "redis":
 			switch key {
@@ -218,4 +225,12 @@ func applyYAML(path string, cfg *Config) error {
 		return fmt.Errorf("scan config: %w", err)
 	}
 	return nil
+}
+
+func normalizeRedirectMode(mode string) string {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "implicit" || mode == "frame" {
+		return mode
+	}
+	return "302"
 }
