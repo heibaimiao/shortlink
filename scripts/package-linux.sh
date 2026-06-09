@@ -36,6 +36,12 @@ fi
 cp "${ROOT_DIR}/configs/config.yaml" "${PACKAGE_DIR}/configs/config.yaml"
 cp "${ROOT_DIR}/configs/COUNTER_Robots_list.txt" "${PACKAGE_DIR}/configs/COUNTER_Robots_list.txt"
 
+# Strip macOS metadata so the archive stays clean on Linux extractors.
+if command -v xattr >/dev/null 2>&1; then
+	xattr -cr "${PACKAGE_DIR}" || true
+fi
+find "${PACKAGE_DIR}" \( -name '.DS_Store' -o -name '._*' \) -delete
+
 cat > "${PACKAGE_DIR}/start.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -79,7 +85,7 @@ chmod +x "${PACKAGE_DIR}/start.sh" "${PACKAGE_DIR}/bin/${APP_NAME}"
 
 (
 	cd "${BUILD_DIR}"
-	tar -czf "${ARCHIVE_PATH}" "${PACKAGE_NAME}"
+	COPYFILE_DISABLE=1 tar --no-xattrs --disable-copyfile -czf "${ARCHIVE_PATH}" "${PACKAGE_NAME}"
 )
 
 echo "Done: ${ARCHIVE_PATH}"
