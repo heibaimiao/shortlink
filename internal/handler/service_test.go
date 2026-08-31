@@ -227,6 +227,100 @@ func TestFrameRedirectReturnsEncryptedIframe(t *testing.T) {
 	}
 }
 
+func TestFrameRedirectUsesUpstreamTitle(t *testing.T) {
+	var hits int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>活动落地页 &amp; 测试</title></head><body>ok</body></html>`))
+	}))
+	defer upstream.Close()
+
+	_, router := newTestFrameTitleService(t, upstream.Client(), 2*time.Second)
+
+	add := doSigned(t, router, testAPIPath("/domains/add"), map[string]string{
+		"domain": "go.example.com",
+	})
+	if add.Code != http.StatusOK {
+		t.Fatalf("add status = %d, want %d; body: %s", add.Code, http.StatusOK, add.Body.String())
+	}
+	create := doSigned(t, router, testAPIPath("/create"), map[string]string{
+		"domain": "go.example.com",
+		"code":   "abc",
+		"url":    upstream.URL + "/land",
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create status = %d, want %d; body: %s", create.Code, http.StatusOK, create.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", res.Code, http.StatusOK, res.Body.String())
+	}
+	body := res.Body.String()
+	if !strings.Contains(body, "<title>活动落地页 &amp; 测试</title>") {
+		t.Fatalf("body missing upstream title: %s", body)
+	}
+	if strings.Contains(body, upstream.URL) || strings.Contains(body, "127.0.0.1") {
+		t.Fatalf("body leaks upstream URL: %s", body)
+	}
+
+	// cache: second hit should not re-fetch
+	res2 := httptest.NewRecorder()
+	router.ServeHTTP(res2, req)
+	if hits != 1 {
+		t.Fatalf("upstream hits = %d, want 1 (cached)", hits)
+	}
+}
+
+func TestFrameRedirectTitleFallsBackOnTimeout(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`<title>too late</title>`))
+	}))
+	defer upstream.Close()
+
+	client := &http.Client{Timeout: 50 * time.Millisecond}
+	_, router := newTestFrameTitleService(t, client, 50*time.Millisecond)
+
+	add := doSigned(t, router, testAPIPath("/domains/add"), map[string]string{
+		"domain": "go.example.com",
+	})
+	if add.Code != http.StatusOK {
+		t.Fatalf("add status = %d", add.Code)
+	}
+	create := doSigned(t, router, testAPIPath("/create"), map[string]string{
+		"domain": "go.example.com",
+		"code":   "abc",
+		"url":    upstream.URL,
+	})
+	if create.Code != http.StatusOK {
+		t.Fatalf("create status = %d", create.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://go.example.com/abc", nil)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d; body: %s", res.Code, res.Body.String())
+	}
+	if !strings.Contains(res.Body.String(), "<title>go.example.com</title>") {
+		t.Fatalf("want host fallback title, got: %s", res.Body.String())
+	}
+	if strings.Contains(res.Body.String(), "too late") {
+		t.Fatalf("should not use slow upstream title: %s", res.Body.String())
+	}
+}
+
+func TestExtractHTMLTitle(t *testing.T) {
+	got := extractHTMLTitle([]byte(`<html><title>  Hello &amp; World  </title></html>`))
+	if got != "Hello & World" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestAdminCanQueryAndDeleteLinkForRemovedDomain(t *testing.T) {
 	svc, redis := newTestServiceWithRedis()
 	ctx := context.Background()
@@ -310,13 +404,36 @@ func newTestServiceWithRedisAndRedirectMode(redirectMode string) (http.Handler, 
 		Redis:         redis,
 	})
 	svc := NewService(ServiceConfig{
-		Redis:        redis,
-		APIPrefix:    testAPIPrefix,
-		RedirectMode: redirectMode,
-		FrameSecret:  testAPISecret,
-		Verifier:     verifier,
+		Redis:             redis,
+		APIPrefix:         testAPIPrefix,
+		RedirectMode:      redirectMode,
+		FrameSecret:       testAPISecret,
+		FrameTitleTimeout: -1, // disable title fetch in default unit tests
+		Verifier:          verifier,
 	})
 	return svc.Router(), redis
+}
+
+func newTestFrameTitleService(t *testing.T, client *http.Client, timeout time.Duration) (*Service, http.Handler) {
+	t.Helper()
+	redis := redisclient.New(redisclient.Options{Addr: "memory"})
+	verifier := security.NewVerifier(security.VerifierConfig{
+		APIKey:        testAPIKey,
+		APISecret:     testAPISecret,
+		TimestampSkew: time.Minute,
+		NonceTTL:      time.Minute,
+		Redis:         redis,
+	})
+	svc := NewService(ServiceConfig{
+		Redis:             redis,
+		APIPrefix:         testAPIPrefix,
+		RedirectMode:      "frame",
+		FrameSecret:       testAPISecret,
+		FrameTitleTimeout: timeout,
+		TitleHTTPClient:   client,
+		Verifier:          verifier,
+	})
+	return svc, svc.Router()
 }
 
 func testAPIPath(suffix string) string {

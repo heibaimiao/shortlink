@@ -18,13 +18,15 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Addr         string
-	AdminDir     string
-	APIPrefix    string
-	RedirectMode string
-	ReadTimeout  time.Duration
-	WriteTimeout time.Duration
-	IdleTimeout  time.Duration
+	Addr               string
+	AdminDir           string
+	APIPrefix          string
+	RedirectMode       string
+	FrameTitleTimeout  time.Duration
+	FrameTitleCacheTTL time.Duration
+	ReadTimeout        time.Duration
+	WriteTimeout       time.Duration
+	IdleTimeout        time.Duration
 }
 
 type RedisConfig struct {
@@ -62,13 +64,15 @@ func Load(path string) (Config, error) {
 func defaults() Config {
 	return Config{
 		Server: ServerConfig{
-			Addr:         ":8080",
-			AdminDir:     "web/admin",
-			APIPrefix:    "v04gisi0",
-			RedirectMode: "frame",
-			ReadTimeout:  5 * time.Second,
-			WriteTimeout: 5 * time.Second,
-			IdleTimeout:  60 * time.Second,
+			Addr:               ":8080",
+			AdminDir:           "web/admin",
+			APIPrefix:          "v04gisi0",
+			RedirectMode:       "frame",
+			FrameTitleTimeout:  2 * time.Second,
+			FrameTitleCacheTTL: time.Hour,
+			ReadTimeout:        5 * time.Second,
+			WriteTimeout:       10 * time.Second,
+			IdleTimeout:        60 * time.Second,
 		},
 		Redis: RedisConfig{
 			Addr: "127.0.0.1:6379",
@@ -103,6 +107,20 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("SHORTLINK_REDIRECT_MODE"); v != "" {
 		cfg.Server.RedirectMode = normalizeRedirectMode(v)
+	}
+	if v := os.Getenv("SHORTLINK_FRAME_TITLE_TIMEOUT_SECONDS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if n < 0 {
+				cfg.Server.FrameTitleTimeout = -1
+			} else {
+				cfg.Server.FrameTitleTimeout = time.Duration(n) * time.Second
+			}
+		}
+	}
+	if v := os.Getenv("SHORTLINK_FRAME_TITLE_CACHE_TTL_SECONDS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Server.FrameTitleCacheTTL = time.Duration(n) * time.Second
+		}
 	}
 	if v := os.Getenv("REDIS_ADDR"); v != "" {
 		cfg.Redis.Addr = v
@@ -185,6 +203,18 @@ func applyYAML(path string, cfg *Config) error {
 				cfg.Server.APIPrefix = val
 			case "redirect_mode":
 				cfg.Server.RedirectMode = normalizeRedirectMode(val)
+			case "frame_title_timeout_seconds":
+				if n, err := strconv.Atoi(val); err == nil {
+					if n < 0 {
+						cfg.Server.FrameTitleTimeout = -1
+					} else {
+						cfg.Server.FrameTitleTimeout = time.Duration(n) * time.Second
+					}
+				}
+			case "frame_title_cache_ttl_seconds":
+				if n, err := strconv.Atoi(val); err == nil && n > 0 {
+					cfg.Server.FrameTitleCacheTTL = time.Duration(n) * time.Second
+				}
 			}
 		case "redis":
 			switch key {

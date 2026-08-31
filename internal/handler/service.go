@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"shortlink/internal/redisclient"
 	"shortlink/internal/robotblock"
@@ -26,34 +27,64 @@ import (
 )
 
 type ServiceConfig struct {
-	Redis        *redisclient.Client
-	AdminDir     string
-	APIPrefix    string
-	RedirectMode string
-	FrameSecret  string
-	Verifier     *security.Verifier
-	Robots       *robotblock.Blocklist
+	Redis              *redisclient.Client
+	AdminDir           string
+	APIPrefix          string
+	RedirectMode       string
+	FrameSecret        string
+	FrameTitleTimeout  time.Duration
+	FrameTitleCacheTTL time.Duration
+	TitleHTTPClient    *http.Client
+	Verifier           *security.Verifier
+	Robots             *robotblock.Blocklist
 }
 
 type Service struct {
-	redis        *redisclient.Client
-	adminDir     string
-	apiBasePath  string
-	redirectMode string
-	frameSecret  string
-	verifier     *security.Verifier
-	robots       *robotblock.Blocklist
+	redis              *redisclient.Client
+	adminDir           string
+	apiBasePath        string
+	redirectMode       string
+	frameSecret        string
+	frameTitleTimeout  time.Duration
+	frameTitleCacheTTL time.Duration
+	titleHTTPClient    *http.Client
+	titleCache         *titleCache
+	verifier           *security.Verifier
+	robots             *robotblock.Blocklist
 }
 
 func NewService(cfg ServiceConfig) *Service {
+	var titleTimeout time.Duration
+	switch {
+	case cfg.FrameTitleTimeout < 0:
+		titleTimeout = 0 // disabled
+	case cfg.FrameTitleTimeout > 0:
+		titleTimeout = cfg.FrameTitleTimeout
+	default:
+		if normalizeRedirectMode(cfg.RedirectMode) == "frame" {
+			titleTimeout = defaultFrameTitleTimeout
+		}
+	}
+	cacheTTL := cfg.FrameTitleCacheTTL
+	if cacheTTL <= 0 {
+		cacheTTL = defaultFrameTitleCacheTTL
+	}
+	client := cfg.TitleHTTPClient
+	if client == nil {
+		client = newTitleHTTPClient(titleTimeout)
+	}
 	return &Service{
-		redis:        cfg.Redis,
-		adminDir:     cfg.AdminDir,
-		apiBasePath:  normalizeAPIBasePath(cfg.APIPrefix),
-		redirectMode: normalizeRedirectMode(cfg.RedirectMode),
-		frameSecret:  cfg.FrameSecret,
-		verifier:     cfg.Verifier,
-		robots:       cfg.Robots,
+		redis:              cfg.Redis,
+		adminDir:           cfg.AdminDir,
+		apiBasePath:        normalizeAPIBasePath(cfg.APIPrefix),
+		redirectMode:       normalizeRedirectMode(cfg.RedirectMode),
+		frameSecret:        cfg.FrameSecret,
+		frameTitleTimeout:  titleTimeout,
+		frameTitleCacheTTL: cacheTTL,
+		titleHTTPClient:    client,
+		titleCache:         newTitleCache(),
+		verifier:           cfg.Verifier,
+		robots:             cfg.Robots,
 	}
 }
 
@@ -702,6 +733,7 @@ func (s *Service) writeFrameRedirect(w http.ResponseWriter, r *http.Request, tar
 		return
 	}
 	frameURL := "/_frame?to=" + url.QueryEscape(token)
+	pageTitle := s.framePageTitle(r.Host, target)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -720,7 +752,7 @@ func (s *Service) writeFrameRedirect(w http.ResponseWriter, r *http.Request, tar
 <body>
   <iframe src="%s" referrerpolicy="no-referrer" allowfullscreen></iframe>
 </body>
-</html>`, html.EscapeString(r.Host), html.EscapeString(frameURL))
+</html>`, html.EscapeString(pageTitle), html.EscapeString(frameURL))
 }
 
 func (s *Service) frameTarget(w http.ResponseWriter, r *http.Request) {

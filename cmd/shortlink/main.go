@@ -67,13 +67,15 @@ func main() {
 	}
 
 	svc := handler.NewService(handler.ServiceConfig{
-		Redis:        redisClient,
-		AdminDir:     cfg.Server.AdminDir,
-		APIPrefix:    apiPrefix,
-		RedirectMode: cfg.Server.RedirectMode,
-		FrameSecret:  cfg.Security.APISecret,
-		Verifier:     verifier,
-		Robots:       robots,
+		Redis:              redisClient,
+		AdminDir:           cfg.Server.AdminDir,
+		APIPrefix:          apiPrefix,
+		RedirectMode:       cfg.Server.RedirectMode,
+		FrameSecret:        cfg.Security.APISecret,
+		FrameTitleTimeout:  cfg.Server.FrameTitleTimeout,
+		FrameTitleCacheTTL: cfg.Server.FrameTitleCacheTTL,
+		Verifier:           verifier,
+		Robots:             robots,
 	})
 
 	server := &http.Server{

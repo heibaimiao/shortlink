@@ -207,6 +207,14 @@ server:
 
 `frame` 模式下，短链命中后服务端返回 `200 text/html`，浏览器地址栏保持短链域名。外层页面不会包含明文目标 URL，只会包含加密后的 `/_frame?to=<token>`；iframe 请求该地址后，服务端解密 token 并让 iframe 内部加载目标地址。
 
+外层 `<title>` 会尝试在短超时内拉取目标页 HTML 的 title（内存缓存）；失败则回退为短链 Host。可配置：
+
+```yaml
+server:
+  frame_title_timeout_seconds: 2   # 设为 -1 关闭
+  frame_title_cache_ttl_seconds: 3600
+```
+
 如果需要恢复标准 302，可以改为：
 
 ```yaml
