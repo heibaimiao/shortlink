@@ -24,6 +24,7 @@ import (
 	"shortlink/internal/redisclient"
 	"shortlink/internal/robotblock"
 	"shortlink/internal/security"
+	"shortlink/internal/version"
 )
 
 type ServiceConfig struct {
@@ -49,6 +50,7 @@ type Service struct {
 	frameTitleCacheTTL time.Duration
 	titleHTTPClient    *http.Client
 	titleCache         *titleCache
+	spaRouteCache      *spaRouteCache
 	verifier           *security.Verifier
 	robots             *robotblock.Blocklist
 }
@@ -83,6 +85,7 @@ func NewService(cfg ServiceConfig) *Service {
 		frameTitleCacheTTL: cacheTTL,
 		titleHTTPClient:    client,
 		titleCache:         newTitleCache(),
+		spaRouteCache:      newSPARouteCache(),
 		verifier:           cfg.Verifier,
 		robots:             cfg.Robots,
 	}
@@ -98,9 +101,14 @@ func (s *Service) Router() http.Handler {
 	mux.HandleFunc(s.apiPath("/domains/list"), s.withAuth(s.listDomains))
 	mux.HandleFunc(s.apiPath("/domains/add"), s.withAuth(s.addDomain))
 	mux.HandleFunc(s.apiPath("/domains/delete"), s.withAuth(s.deleteDomain))
+	mux.HandleFunc(s.apiPath("/forwards/list"), s.withAuth(s.listForwards))
+	mux.HandleFunc(s.apiPath("/forwards/add"), s.withAuth(s.addForward))
+	mux.HandleFunc(s.apiPath("/forwards/delete"), s.withAuth(s.deleteForward))
 	mux.HandleFunc(s.apiPath("/robots/list"), s.withAuth(s.listRobots))
 	mux.HandleFunc(s.apiPath("/robots/add"), s.withAuth(s.addRobot))
 	mux.HandleFunc(s.apiPath("/robots/delete"), s.withAuth(s.deleteRobot))
+	mux.HandleFunc(s.apiPath("/stats/list"), s.withAuth(s.listStats))
+	mux.HandleFunc(s.apiPath("/version"), s.withAuth(s.versionInfo))
 	mux.HandleFunc("/_frame", s.frameTarget)
 	mux.HandleFunc("/admin/", s.serveAdmin)
 	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +121,14 @@ func (s *Service) Router() http.Handler {
 func (s *Service) healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+func (s *Service) versionInfo(w http.ResponseWriter, _ *http.Request, _ []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"commit":   version.Commit,
+		"built_at": version.BuiltAt,
+	})
 }
 
 func (s *Service) withCORS(next http.Handler) http.Handler {
@@ -284,6 +300,16 @@ type listShortlinksRequest struct {
 type domainRequest struct {
 	Domain      string `json:"domain"`
 	DeleteLinks bool   `json:"delete_links"`
+}
+
+type forwardRequest struct {
+	Domain string `json:"domain"`
+	Target string `json:"target"`
+}
+
+type forwardInfo struct {
+	Domain string `json:"domain"`
+	Target string `json:"target"`
 }
 
 type shortlinkInfo struct {
@@ -555,6 +581,106 @@ func (s *Service) deleteDomain(w http.ResponseWriter, r *http.Request, body []by
 	writeDomainResponse(w, req.Domain, deleted, deletedLinks)
 }
 
+func (s *Service) listForwards(w http.ResponseWriter, r *http.Request, _ []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	keys, err := s.redis.Scan(r.Context(), "forward:*", 1000)
+	if err != nil {
+		http.Error(w, "redis scan: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	forwards := make([]forwardInfo, 0, len(keys))
+	for _, key := range keys {
+		domain, ok := parseForwardKey(key)
+		if !ok {
+			continue
+		}
+		target, exists, err := s.redis.Get(r.Context(), key)
+		if err != nil {
+			http.Error(w, "redis get: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if !exists {
+			continue
+		}
+		forwards = append(forwards, forwardInfo{Domain: domain, Target: target})
+	}
+	sort.Slice(forwards, func(i, j int) bool {
+		if forwards[i].Domain == forwards[j].Domain {
+			return forwards[i].Target < forwards[j].Target
+		}
+		return forwards[i].Domain < forwards[j].Domain
+	})
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string][]forwardInfo{"forwards": forwards})
+}
+
+func (s *Service) addForward(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req forwardRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Domain = normalizeHost(req.Domain)
+	if req.Domain == "" || strings.ContainsAny(req.Domain, "/ *") {
+		http.Error(w, "invalid domain", http.StatusBadRequest)
+		return
+	}
+	if err := s.requireDomain(r.Context(), req.Domain); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	target, err := normalizeForwardTarget(req.Target)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := s.redis.Set(r.Context(), forwardKey(req.Domain), target); err != nil {
+		http.Error(w, "redis set: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"domain": req.Domain,
+		"target": target,
+		"added":  true,
+	})
+}
+
+func (s *Service) deleteForward(w http.ResponseWriter, r *http.Request, body []byte) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req forwardRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.Domain = normalizeHost(req.Domain)
+	if req.Domain == "" {
+		http.Error(w, "missing domain", http.StatusBadRequest)
+		return
+	}
+	deleted, err := s.redis.Del(r.Context(), forwardKey(req.Domain))
+	if err != nil {
+		http.Error(w, "redis del: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"domain":  req.Domain,
+		"deleted": deleted,
+	})
+}
+
 func (s *Service) listRobots(w http.ResponseWriter, r *http.Request, _ []byte) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -628,29 +754,43 @@ func (s *Service) redirectOrAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "blocked user agent", http.StatusForbidden)
 		return
 	}
+	ctx := r.Context()
+	host := normalizeHost(r.Host)
 	code := redirectCodeFromPath(r.URL.Path)
 	if code == "" {
-		http.Redirect(w, r, "/admin/", http.StatusFound)
-		return
-	}
-	host := normalizeHost(r.Host)
-	if err := s.requireDomain(r.Context(), host); err != nil {
+		if target, ok, err := s.lookupForwardTarget(ctx, host, r.URL); err != nil {
+			http.Error(w, "redis get: "+err.Error(), http.StatusBadGateway)
+			return
+		} else if ok {
+			s.writeRedirect(w, r, target)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
-	key := shortlinkKey(host, code)
-	ctx := r.Context()
-	target, ok, err := s.redis.Get(ctx, key)
+	if err := s.requireDomain(ctx, host); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	target, ok, err := s.redis.Get(ctx, shortlinkKey(host, code))
 	if err != nil {
 		http.Error(w, "redis get: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if !ok {
-		http.NotFound(w, r)
+	if ok {
+		target = mergeRedirectTarget(target, r.URL.Query())
+		s.recordShortlinkHit(ctx, host, code)
+		s.writeRedirect(w, r, target)
 		return
 	}
-	target = mergeRedirectTarget(target, r.URL.Query())
-	s.writeRedirect(w, r, target)
+	if target, ok, err := s.lookupForwardTarget(ctx, host, r.URL); err != nil {
+		http.Error(w, "redis get: "+err.Error(), http.StatusBadGateway)
+		return
+	} else if ok {
+		s.writeRedirect(w, r, target)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 func redirectCodeFromPath(path string) string {
@@ -733,7 +873,7 @@ func (s *Service) writeFrameRedirect(w http.ResponseWriter, r *http.Request, tar
 		return
 	}
 	frameURL := "/_frame?to=" + url.QueryEscape(token)
-	pageTitle := s.framePageTitle(r.Host, target)
+	pageTitle := s.framePageTitle(target)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -833,6 +973,83 @@ func normalizeRedirectMode(mode string) string {
 
 func shortlinkKey(domain, code string) string {
 	return "sl:" + normalizeHost(domain) + ":" + code
+}
+
+func forwardKey(domain string) string {
+	return "forward:" + normalizeHost(domain)
+}
+
+func parseForwardKey(key string) (string, bool) {
+	domain, ok := strings.CutPrefix(key, "forward:")
+	if !ok || domain == "" {
+		return "", false
+	}
+	return domain, true
+}
+
+func normalizeForwardTarget(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("missing target")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid target url")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", fmt.Errorf("target must use http or https")
+	}
+	host := normalizeHost(parsed.Host)
+	if host == "" {
+		return "", fmt.Errorf("invalid target host")
+	}
+	if path := strings.TrimSuffix(parsed.EscapedPath(), "/"); path != "" {
+		return "", fmt.Errorf("target must not include a path")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("target must not include query or fragment")
+	}
+	target := parsed.Scheme + "://" + host
+	if port := parsed.Port(); port != "" {
+		target += ":" + port
+	}
+	return target, nil
+}
+
+func buildForwardTarget(forwardBase string, reqURL *url.URL) (string, error) {
+	if _, err := url.Parse(forwardBase); err != nil {
+		return "", err
+	}
+	path := reqURL.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	target := forwardBase + path
+	if reqURL.RawQuery != "" {
+		target += "?" + reqURL.RawQuery
+	}
+	if _, err := url.ParseRequestURI(target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (s *Service) lookupForwardTarget(ctx context.Context, host string, reqURL *url.URL) (string, bool, error) {
+	if err := s.requireDomain(ctx, host); err != nil {
+		return "", false, nil
+	}
+	forwardBase, ok, err := s.redis.Get(ctx, forwardKey(host))
+	if err != nil {
+		return "", false, err
+	}
+	if !ok {
+		return "", false, nil
+	}
+	target, err := buildForwardTarget(forwardBase, reqURL)
+	if err != nil {
+		return "", false, err
+	}
+	return target, true, nil
 }
 
 func domainKey(domain string) string {

@@ -102,6 +102,25 @@ func (c *Client) Del(ctx context.Context, key string) (bool, error) {
 	return n > 0, nil
 }
 
+func (c *Client) Incr(ctx context.Context, key string) (int64, error) {
+	if c.useMemory() {
+		return c.memoryIncr(key), nil
+	}
+	reply, err := c.do(ctx, "INCR", key)
+	if err != nil {
+		if isDialError(err) {
+			c.enableMemory()
+			return c.memoryIncr(key), nil
+		}
+		return 0, err
+	}
+	n, ok := reply.(int64)
+	if !ok {
+		return 0, fmt.Errorf("unexpected INCR reply: %T", reply)
+	}
+	return n, nil
+}
+
 func (c *Client) Scan(ctx context.Context, pattern string, count int) ([]string, error) {
 	if count <= 0 {
 		count = 100
@@ -234,6 +253,26 @@ func (c *Client) memoryDel(key string) bool {
 		return true
 	}
 	return false
+}
+
+func (c *Client) memoryIncr(key string) int64 {
+	c.memMu.Lock()
+	defer c.memMu.Unlock()
+	if v, ok := c.memValues[key]; ok {
+		if !v.expiresAt.IsZero() && time.Now().After(v.expiresAt) {
+			delete(c.memValues, key)
+		} else {
+			n, err := strconv.ParseInt(v.value, 10, 64)
+			if err != nil {
+				n = 0
+			}
+			n++
+			c.memValues[key] = memoryValue{value: strconv.FormatInt(n, 10)}
+			return n
+		}
+	}
+	c.memValues[key] = memoryValue{value: "1"}
+	return 1
 }
 
 func (c *Client) memoryScan(pattern string) []string {

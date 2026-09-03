@@ -6,6 +6,8 @@ APP_NAME="${APP_NAME:-shortlink-gateway}"
 GOOS_TARGET="${GOOS_TARGET:-linux}"
 GOARCH_TARGET="${GOARCH_TARGET:-amd64}"
 VERSION="${VERSION:-$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
+BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+LDFLAGS="-s -w -X shortlink/internal/version.Commit=${VERSION} -X shortlink/internal/version.BuiltAt=${BUILT_AT}"
 
 BUILD_DIR="${ROOT_DIR}/dist"
 PACKAGE_NAME="${APP_NAME}-${GOOS_TARGET}-${GOARCH_TARGET}-${VERSION}"
@@ -14,6 +16,7 @@ ARCHIVE_PATH="${BUILD_DIR}/${PACKAGE_NAME}.tar.gz"
 
 echo "Packaging ${APP_NAME} for ${GOOS_TARGET}/${GOARCH_TARGET}"
 echo "Output: ${ARCHIVE_PATH}"
+echo "Build: commit=${VERSION} built_at=${BUILT_AT}"
 
 rm -rf "${PACKAGE_DIR}" "${ARCHIVE_PATH}"
 mkdir -p "${PACKAGE_DIR}/bin"
@@ -21,7 +24,7 @@ mkdir -p "${PACKAGE_DIR}/configs"
 mkdir -p "${PACKAGE_DIR}/logs"
 
 if ! CGO_ENABLED=0 GOOS="${GOOS_TARGET}" GOARCH="${GOARCH_TARGET}" \
-	go build -trimpath -ldflags="-s -w" -o "${PACKAGE_DIR}/bin/${APP_NAME}" ./cmd/shortlink; then
+	go build -trimpath -ldflags="${LDFLAGS}" -o "${PACKAGE_DIR}/bin/${APP_NAME}" ./cmd/shortlink; then
 	cat >&2 <<EOF
 
 Go build failed.

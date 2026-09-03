@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ShortLink Admin</title>
+  <title>短链管理</title>
   <style>
     :root {
       color-scheme: light;
@@ -407,15 +407,15 @@
   <div class="wrap">
     <header class="topbar">
       <div class="brand">
-        <div class="mark">SL</div>
+        <div class="mark">短链</div>
         <div>
-          <h1>ShortLink Admin</h1>
-          <div class="eyebrow">HMAC console / Redis routing / Robot rules</div>
+          <h1>短链管理</h1>
+          <div class="eyebrow">签名接口 · Redis 路由 · 机器人拦截</div>
         </div>
       </div>
       <div class="health" aria-live="polite">
         <span id="healthDot" class="dot"></span>
-        <span id="healthText">Ready</span>
+        <span id="healthText">就绪</span>
       </div>
     </header>
 
@@ -423,23 +423,23 @@
       <div class="stack">
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Domains</h2>
-            <span id="domainListMeta" class="panel-meta">Whitelist</span>
+            <h2 class="panel-title">域名白名单</h2>
+            <span id="domainListMeta" class="panel-meta">白名单</span>
           </div>
           <form id="domainForm" class="panel-body">
             <div class="field">
-              <label for="domainAdmin">Domain</label>
+              <label for="domainAdmin">域名</label>
               <input id="domainAdmin" placeholder="go.xxx.com" autocomplete="off" list="domainOptions" />
               <datalist id="domainOptions"></datalist>
             </div>
             <label class="checkline" for="deleteDomainLinks">
               <input id="deleteDomainLinks" type="checkbox" />
-              Delete links under this domain
+              同时删除该域名下的短链
             </label>
             <div class="actions">
-              <button id="domainListBtn" class="btn secondary" type="button">Query</button>
-              <button id="domainAddBtn" class="btn" type="button">Add</button>
-              <button id="domainDeleteBtn" class="btn danger" type="button">Delete</button>
+              <button id="domainListBtn" class="btn secondary" type="button">查询</button>
+              <button id="domainAddBtn" class="btn" type="button">添加</button>
+              <button id="domainDeleteBtn" class="btn danger" type="button">删除</button>
             </div>
             <div id="domainList" class="list" aria-live="polite"></div>
           </form>
@@ -447,36 +447,61 @@
 
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Short Link</h2>
-            <span class="panel-meta">Create, query, delete</span>
+            <h2 class="panel-title">域名转发</h2>
+            <span id="forwardListMeta" class="panel-meta">路径 + 参数透传</span>
+          </div>
+          <form id="forwardForm" class="panel-body">
+            <div class="grid">
+              <div class="field">
+                <label for="forwardDomain">来源域名</label>
+                <input id="forwardDomain" placeholder="www.xxxald.com" autocomplete="off" list="domainOptions" />
+              </div>
+              <div class="field">
+                <label for="forwardTarget">目标 Origin</label>
+                <input id="forwardTarget" placeholder="https://www.obldso.com" inputmode="url" autocomplete="off" />
+              </div>
+            </div>
+            <div class="actions">
+              <button id="forwardListBtn" class="btn secondary" type="button">查询</button>
+              <button id="forwardAddBtn" class="btn" type="button">添加</button>
+              <button id="forwardDeleteBtn" class="btn danger" type="button">删除</button>
+            </div>
+            <div id="forwardList" class="list" aria-live="polite"></div>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">短链</h2>
+            <span class="panel-meta">创建 / 查询 / 删除</span>
           </div>
           <form id="shortlinkForm" class="panel-body">
             <div class="grid">
               <div class="field">
-                <label for="domain">Domain</label>
-                <input id="domain" placeholder="Leave empty to query all" autocomplete="off" list="domainOptions" />
+                <label for="domain">域名</label>
+                <input id="domain" placeholder="留空则查询全部" autocomplete="off" list="domainOptions" />
               </div>
               <div class="field">
-                <label for="code">Code</label>
-                <input id="code" placeholder="Auto-generate, code, or short URL" autocomplete="off" />
+                <label for="code">短码</label>
+                <input id="code" placeholder="可自动生成，或填短码 / 完整短链" autocomplete="off" />
               </div>
               <div class="field full">
-                <label for="url">Target URL</label>
+                <label for="url">目标 URL</label>
                 <input id="url" value="https://a.com/page1" inputmode="url" autocomplete="off" />
               </div>
             </div>
             <div class="actions">
-              <button id="createBtn" class="btn" type="button">Add</button>
-              <button id="queryBtn" class="btn secondary" type="button">Query</button>
-              <button id="deleteBtn" class="btn danger" type="button">Delete</button>
+              <button id="createBtn" class="btn" type="button">添加</button>
+              <button id="queryBtn" class="btn secondary" type="button">查询</button>
+              <button id="deleteBtn" class="btn danger" type="button">删除</button>
             </div>
           </form>
         </section>
 
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Created Links</h2>
-            <span id="shortlinkListMeta" class="panel-meta">All domains</span>
+            <h2 class="panel-title">已创建短链</h2>
+            <span id="shortlinkListMeta" class="panel-meta">全部域名</span>
           </div>
           <div class="panel-body">
             <div id="shortlinkList" class="list" aria-live="polite"></div>
@@ -485,18 +510,37 @@
 
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Robot Blocklist</h2>
-            <span class="panel-meta">Pattern rules</span>
+            <h2 class="panel-title">访问量</h2>
+            <span id="statsListMeta" class="panel-meta">今日 + 累计 PV</span>
+          </div>
+          <form id="statsForm" class="panel-body">
+            <div class="grid">
+              <div class="field">
+                <label for="statsDomain">域名筛选</label>
+                <input id="statsDomain" placeholder="留空则查看全部" autocomplete="off" list="domainOptions" />
+              </div>
+            </div>
+            <div class="actions">
+              <button id="statsListBtn" class="btn secondary" type="button">刷新</button>
+            </div>
+            <div id="statsList" class="list" aria-live="polite"></div>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">机器人黑名单</h2>
+            <span class="panel-meta">UA 匹配规则</span>
           </div>
           <form id="robotForm" class="panel-body">
             <div class="field">
-              <label for="robotPattern">Pattern</label>
+              <label for="robotPattern">规则</label>
               <input id="robotPattern" placeholder="bot|spider|curl" autocomplete="off" />
             </div>
             <div class="actions">
-              <button id="robotListBtn" class="btn secondary" type="button">Query</button>
-              <button id="robotAddBtn" class="btn" type="button">Add</button>
-              <button id="robotDeleteBtn" class="btn danger" type="button">Delete</button>
+              <button id="robotListBtn" class="btn secondary" type="button">查询</button>
+              <button id="robotAddBtn" class="btn" type="button">添加</button>
+              <button id="robotDeleteBtn" class="btn danger" type="button">删除</button>
             </div>
             <div id="robotList" class="list" aria-live="polite"></div>
           </form>
@@ -504,22 +548,22 @@
 
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">API Access</h2>
-            <span class="panel-meta">Signed requests</span>
+            <h2 class="panel-title">接口凭证</h2>
+            <span class="panel-meta">HMAC 签名请求</span>
           </div>
           <div class="panel-body settings">
             <div class="field">
-              <label for="apiBase">Base URL</label>
+              <label for="apiBase">接口根地址</label>
               <input id="apiBase" placeholder="http://localhost:8080/v04gisi0" autocomplete="off" />
             </div>
             <div class="grid">
               <div class="field">
                 <label for="apiKey">API Key</label>
-                <input id="apiKey" placeholder="Enter API key" autocomplete="off" />
+                <input id="apiKey" placeholder="填写 API Key" autocomplete="off" />
               </div>
               <div class="field">
                 <label for="apiSecret">API Secret</label>
-                <input id="apiSecret" placeholder="Enter API secret" autocomplete="off" />
+                <input id="apiSecret" placeholder="填写 API Secret" autocomplete="off" />
               </div>
             </div>
           </div>
@@ -529,21 +573,21 @@
       <aside class="stack">
         <section class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Signed Request</h2>
-            <span id="requestMeta" class="panel-meta">Idle</span>
+            <h2 class="panel-title">签名请求</h2>
+            <span id="requestMeta" class="panel-meta">空闲</span>
           </div>
           <div class="panel-body">
-            <pre id="requestView" class="console">Idle.</pre>
+            <pre id="requestView" class="console">空闲</pre>
           </div>
         </section>
 
         <section class="panel response-panel">
           <div class="panel-head">
-            <h2 class="panel-title">Response</h2>
-            <span id="responseMeta" class="panel-meta">Idle</span>
+            <h2 class="panel-title">响应</h2>
+            <span id="responseMeta" class="panel-meta">空闲</span>
           </div>
           <div class="panel-body">
-            <pre id="responseView" class="console">Idle.</pre>
+            <pre id="responseView" class="console">空闲</pre>
             <div id="status" class="status"></div>
           </div>
         </section>
@@ -576,7 +620,7 @@
       try {
         return JSON.stringify(JSON.parse(text), null, 2);
       } catch (_) {
-        return text || "(empty response)";
+        return text || "(空响应)";
       }
     }
 
@@ -624,9 +668,9 @@
 
     function setResponse(kind, text) {
       $("responseView").textContent = text;
-      $("responseMeta").textContent = kind === "ok" ? "OK" : "Error";
+      $("responseMeta").textContent = kind === "ok" ? "成功" : "错误";
       setStatus(kind, text);
-      setHealth(kind, kind === "ok" ? "Last request succeeded" : "Last request failed");
+      setHealth(kind, kind === "ok" ? "上次请求成功" : "上次请求失败");
     }
 
     function renderDomains(domains) {
@@ -635,7 +679,7 @@
       list.textContent = "";
       options.textContent = "";
       const items = domains || [];
-      $("domainListMeta").textContent = `${items.length} domain${items.length === 1 ? "" : "s"}`;
+      $("domainListMeta").textContent = `${items.length} 个域名`;
       for (const domain of items) {
         const option = document.createElement("option");
         option.value = domain;
@@ -644,7 +688,7 @@
       if (items.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "No allowed domains";
+        empty.textContent = "暂无白名单域名";
         list.append(empty);
         return;
       }
@@ -657,8 +701,8 @@
         btn.type = "button";
         btn.className = "btn danger icon";
         btn.textContent = "x";
-        btn.title = "Delete domain";
-        btn.setAttribute("aria-label", "Delete domain " + domain);
+        btn.title = "删除域名";
+        btn.setAttribute("aria-label", "删除域名 " + domain);
         btn.addEventListener("click", () => {
           $("domainAdmin").value = domain;
           runDomain("delete");
@@ -669,6 +713,7 @@
           }
           $("domain").value = domain;
           $("domainAdmin").value = domain;
+          $("forwardDomain").value = domain;
           runShortlinkList();
         });
         row.append(code, btn);
@@ -680,6 +725,56 @@
       return Boolean($("apiBase").value.trim() && $("apiKey").value.trim() && $("apiSecret").value.trim());
     }
 
+    function renderForwards(forwards) {
+      const list = $("forwardList");
+      list.textContent = "";
+      const items = forwards || [];
+      $("forwardListMeta").textContent = `${items.length} 条转发`;
+      if (items.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "暂无域名转发";
+        list.append(empty);
+        return;
+      }
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.className = "item link-item";
+
+        const main = document.createElement("div");
+        main.className = "link-main";
+        const code = document.createElement("code");
+        code.textContent = item.domain;
+        const target = document.createElement("div");
+        target.className = "target";
+        target.textContent = item.target;
+        main.append(code, target);
+
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.className = "btn danger icon";
+        deleteBtn.textContent = "x";
+        deleteBtn.title = "删除转发";
+        deleteBtn.setAttribute("aria-label", "删除转发 " + item.domain);
+        deleteBtn.addEventListener("click", () => {
+          $("forwardDomain").value = item.domain;
+          $("forwardTarget").value = item.target;
+          runForward("delete");
+        });
+
+        row.addEventListener("click", (event) => {
+          if (event.target === deleteBtn) {
+            return;
+          }
+          $("forwardDomain").value = item.domain;
+          $("forwardTarget").value = item.target;
+        });
+
+        row.append(main, deleteBtn);
+        list.append(row);
+      }
+    }
+
     function renderRobots(patterns) {
       const list = $("robotList");
       list.textContent = "";
@@ -687,7 +782,7 @@
       if (items.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "No robot patterns";
+        empty.textContent = "暂无机器人规则";
         list.append(empty);
         return;
       }
@@ -700,8 +795,8 @@
         btn.type = "button";
         btn.className = "btn danger icon";
         btn.textContent = "x";
-        btn.title = "Delete pattern";
-        btn.setAttribute("aria-label", "Delete pattern " + pattern);
+        btn.title = "删除规则";
+        btn.setAttribute("aria-label", "删除规则 " + pattern);
         btn.addEventListener("click", () => {
           $("robotPattern").value = pattern;
           runRobot("delete");
@@ -716,12 +811,12 @@
       list.textContent = "";
       const items = links || [];
       const domain = $("domain").value.trim();
-      const scope = domain ? domain : "all domains";
-      $("shortlinkListMeta").textContent = `${items.length} link${items.length === 1 ? "" : "s"} | ${scope}`;
+      const scope = domain ? domain : "全部域名";
+      $("shortlinkListMeta").textContent = `${items.length} 条短链 | ${scope}`;
       if (items.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = domain ? "No created links for this domain" : "No created links";
+        empty.textContent = domain ? "该域名下暂无短链" : "暂无短链";
         list.append(empty);
         return;
       }
@@ -742,8 +837,8 @@
         queryBtn.type = "button";
         queryBtn.className = "btn secondary icon";
         queryBtn.textContent = "?";
-        queryBtn.title = "Query link";
-        queryBtn.setAttribute("aria-label", "Query link " + link.code);
+        queryBtn.title = "查询短链";
+        queryBtn.setAttribute("aria-label", "查询短链 " + link.code);
         queryBtn.addEventListener("click", () => {
           runShortlink("query", { domain: link.domain, code: link.code }, { preserveForm: true });
         });
@@ -752,8 +847,8 @@
         deleteBtn.type = "button";
         deleteBtn.className = "btn danger icon";
         deleteBtn.textContent = "x";
-        deleteBtn.title = "Delete link";
-        deleteBtn.setAttribute("aria-label", "Delete link " + link.code);
+        deleteBtn.title = "删除短链";
+        deleteBtn.setAttribute("aria-label", "删除短链 " + link.code);
         deleteBtn.addEventListener("click", () => {
           runShortlink("delete", { domain: link.domain, code: link.code }, { preserveForm: true });
         });
@@ -763,16 +858,69 @@
       }
     }
 
+    function renderStats(payload) {
+      const list = $("statsList");
+      list.textContent = "";
+      const shortlinks = (payload && payload.shortlinks) || [];
+      const day = (payload && payload.day) || "";
+      const domain = $("statsDomain").value.trim();
+      const scope = domain ? domain : "全部域名";
+      $("statsListMeta").textContent = day
+        ? `${shortlinks.length} 条 | ${scope} | ${day}`
+        : `${shortlinks.length} 条 | ${scope}`;
+      if (shortlinks.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "暂无访问数据";
+        list.append(empty);
+        return;
+      }
+      for (const item of shortlinks) {
+        const row = document.createElement("div");
+        row.className = "item link-item";
+        const main = document.createElement("div");
+        main.className = "link-main";
+        const code = document.createElement("code");
+        code.textContent = `${item.domain}/${item.code}`;
+        const target = document.createElement("div");
+        target.className = "target";
+        target.textContent = `今日 ${item.today} · 累计 ${item.total}`;
+        main.append(code, target);
+        row.append(main);
+        list.append(row);
+      }
+    }
+
+    async function runStatsList() {
+      const btn = $("statsListBtn");
+      btn.disabled = true;
+      setHealth("busy", "加载访问量");
+      try {
+        const payload = { domain: $("statsDomain").value.trim() };
+        const result = await signedFetch("/stats/list", payload);
+        if (result.res.ok && result.json) {
+          renderStats(result.json);
+        }
+      } catch (err) {
+        $("responseView").textContent = String(err);
+        $("responseMeta").textContent = "错误";
+        setStatus("err", String(err));
+        setHealth("err", "请求错误");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function signedFetch(path, payload) {
       const body = JSON.stringify(payload);
       const endpoint = apiURL(path);
       const apiKey = $("apiKey").value.trim();
       const apiSecret = $("apiSecret").value.trim();
       if (!apiKey) {
-        throw new Error("API Key is required.");
+        throw new Error("请填写 API Key。");
       }
       if (!apiSecret) {
-        throw new Error("API Secret is required.");
+        throw new Error("请填写 API Secret。");
       }
       const timestamp = Math.floor(Date.now() / 1000).toString();
       const nonce = crypto.randomUUID();
@@ -806,7 +954,7 @@
         });
       } catch (err) {
         if (err && err.name === "AbortError") {
-          throw new Error(`Request timed out after ${Math.round(requestTimeoutMs / 1000)}s.`);
+          throw new Error(`请求超时（${Math.round(requestTimeoutMs / 1000)} 秒）。`);
         }
         throw err;
       } finally {
@@ -857,13 +1005,13 @@
 
     function validateShortlink(action, payload) {
       if ((action === "create" || action === "delete" || payload.code) && !payload.domain) {
-        return "Domain is required.";
+        return "请填写域名。";
       }
       if (action === "create" && !payload.url) {
-        return "Target URL is required.";
+        return "请填写目标 URL。";
       }
       if (action === "delete" && !payload.code) {
-        return "Code is required. You can also paste the full short URL into Code.";
+        return "请填写短码，也可直接粘贴完整短链到短码框。";
       }
       return "";
     }
@@ -871,7 +1019,7 @@
     async function runShortlinkList() {
       const buttons = [$("createBtn"), $("queryBtn"), $("deleteBtn")];
       buttons.forEach((btn) => btn.disabled = true);
-      setHealth("busy", "Loading links");
+      setHealth("busy", "加载短链列表");
       try {
         const payload = { domain: $("domain").value.trim() };
         const result = await signedFetch("/list", payload);
@@ -880,9 +1028,9 @@
         }
       } catch (err) {
         $("responseView").textContent = String(err);
-        $("responseMeta").textContent = "Error";
+        $("responseMeta").textContent = "错误";
         setStatus("err", String(err));
-        setHealth("err", "Request error");
+        setHealth("err", "请求错误");
       } finally {
         buttons.forEach((btn) => btn.disabled = false);
       }
@@ -891,7 +1039,7 @@
     async function runShortlink(action, directPayload, options = {}) {
       const buttons = [$("createBtn"), $("queryBtn"), $("deleteBtn")];
       buttons.forEach((btn) => btn.disabled = true);
-      setHealth("busy", "Sending request");
+      setHealth("busy", "发送请求中");
       try {
         const payload = directPayload || shortlinkPayload(action);
         if (action === "query" && !payload.code) {
@@ -922,9 +1070,9 @@
         }
       } catch (err) {
         $("responseView").textContent = String(err);
-        $("responseMeta").textContent = "Error";
+        $("responseMeta").textContent = "错误";
         setStatus("err", String(err));
-        setHealth("err", "Request error");
+        setHealth("err", "请求错误");
       } finally {
         buttons.forEach((btn) => btn.disabled = false);
       }
@@ -933,7 +1081,7 @@
     async function runDomain(action) {
       const buttons = [$("domainListBtn"), $("domainAddBtn"), $("domainDeleteBtn")];
       buttons.forEach((btn) => btn.disabled = true);
-      setHealth("busy", "Sending request");
+      setHealth("busy", "发送请求中");
       try {
         const paths = { list: "/domains/list", add: "/domains/add", delete: "/domains/delete" };
         const payload = action === "list" ? {} : {
@@ -941,7 +1089,7 @@
           delete_links: $("deleteDomainLinks").checked
         };
         if (action !== "list" && !payload.domain) {
-          setResponse("err", "Domain is required.");
+          setResponse("err", "请填写域名。");
           return;
         }
         const result = await signedFetch(paths[action], payload);
@@ -950,6 +1098,7 @@
         } else if (result.res.ok) {
           if (action === "add") {
             $("domain").value = payload.domain;
+            $("forwardDomain").value = payload.domain;
           }
           await runDomain("list");
           if (action !== "list") {
@@ -960,9 +1109,45 @@
         }
       } catch (err) {
         $("responseView").textContent = String(err);
-        $("responseMeta").textContent = "Error";
+        $("responseMeta").textContent = "错误";
         setStatus("err", String(err));
-        setHealth("err", "Request error");
+        setHealth("err", "请求错误");
+      } finally {
+        buttons.forEach((btn) => btn.disabled = false);
+      }
+    }
+
+    async function runForward(action) {
+      const buttons = [$("forwardListBtn"), $("forwardAddBtn"), $("forwardDeleteBtn")];
+      buttons.forEach((btn) => btn.disabled = true);
+      setHealth("busy", "发送请求中");
+      try {
+        const paths = { list: "/forwards/list", add: "/forwards/add", delete: "/forwards/delete" };
+        const payload = action === "list" ? {} : {
+          domain: $("forwardDomain").value.trim(),
+          target: $("forwardTarget").value.trim()
+        };
+        if (action !== "list" && !payload.domain) {
+          setResponse("err", "请填写来源域名。");
+          return;
+        }
+        if (action === "add" && !payload.target) {
+          setResponse("err", "请填写目标 Origin。");
+          return;
+        }
+        const result = await signedFetch(paths[action], payload);
+        if (result.res.ok && action === "list" && result.json && result.json.forwards) {
+          renderForwards(result.json.forwards);
+        } else if (result.res.ok) {
+          await runForward("list");
+        } else if (result.json && result.json.forwards) {
+          renderForwards(result.json.forwards);
+        }
+      } catch (err) {
+        $("responseView").textContent = String(err);
+        $("responseMeta").textContent = "错误";
+        setStatus("err", String(err));
+        setHealth("err", "请求错误");
       } finally {
         buttons.forEach((btn) => btn.disabled = false);
       }
@@ -971,12 +1156,12 @@
     async function runRobot(action) {
       const buttons = [$("robotListBtn"), $("robotAddBtn"), $("robotDeleteBtn")];
       buttons.forEach((btn) => btn.disabled = true);
-      setHealth("busy", "Sending request");
+      setHealth("busy", "发送请求中");
       try {
         const paths = { list: "/robots/list", add: "/robots/add", delete: "/robots/delete" };
         const payload = action === "list" ? {} : { pattern: $("robotPattern").value.trim() };
         if (action !== "list" && !payload.pattern) {
-          setResponse("err", "Robot pattern is required.");
+          setResponse("err", "请填写机器人规则。");
           return;
         }
         const result = await signedFetch(paths[action], payload);
@@ -987,9 +1172,9 @@
         }
       } catch (err) {
         $("responseView").textContent = String(err);
-        $("responseMeta").textContent = "Error";
+        $("responseMeta").textContent = "错误";
         setStatus("err", String(err));
-        setHealth("err", "Request error");
+        setHealth("err", "请求错误");
       } finally {
         buttons.forEach((btn) => btn.disabled = false);
       }
@@ -1001,9 +1186,13 @@
     $("domainListBtn").addEventListener("click", () => runDomain("list"));
     $("domainAddBtn").addEventListener("click", () => runDomain("add"));
     $("domainDeleteBtn").addEventListener("click", () => runDomain("delete"));
+    $("forwardListBtn").addEventListener("click", () => runForward("list"));
+    $("forwardAddBtn").addEventListener("click", () => runForward("add"));
+    $("forwardDeleteBtn").addEventListener("click", () => runForward("delete"));
     $("robotListBtn").addEventListener("click", () => runRobot("list"));
     $("robotAddBtn").addEventListener("click", () => runRobot("add"));
     $("robotDeleteBtn").addEventListener("click", () => runRobot("delete"));
+    $("statsListBtn").addEventListener("click", () => runStatsList());
     const savedSettings = loadSettings();
     $("apiBase").value = savedSettings.apiBase || defaultAPIBase();
     $("apiKey").value = savedSettings.apiKey || "";
@@ -1012,18 +1201,22 @@
     $("apiKey").addEventListener("input", saveSettings);
     $("apiSecret").addEventListener("input", saveSettings);
     renderDomains([]);
+    renderForwards([]);
     renderRobots([]);
     renderShortlinks([]);
+    renderStats({});
     if (hasAPISettings()) {
       runDomain("list");
+      runForward("list");
       runRobot("list");
       runShortlinkList();
+      runStatsList();
     } else {
-      $("requestMeta").textContent = "Waiting";
-      $("responseView").textContent = "Fill Base URL, API Key, and API Secret to start.";
-      $("responseMeta").textContent = "Idle";
-      setStatus("ok", "Waiting for API settings.");
-      setHealth("ok", "Ready");
+      $("requestMeta").textContent = "等待配置";
+      $("responseView").textContent = "请先填写接口根地址、API Key 和 API Secret。";
+      $("responseMeta").textContent = "空闲";
+      setStatus("ok", "等待填写接口凭证。");
+      setHealth("ok", "就绪");
     }
   </script>
 </body>
